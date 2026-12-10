@@ -1906,7 +1906,7 @@ check_for_update() {
     # An empty result (curl failed, offline, no releases yet) is cached too, so a persistent
     # failure still only retries once an hour rather than on every invocation.
     latest="$(curl -fsS --max-time 2 "https://api.github.com/repos/$AB_GITHUB_REPO/releases/latest" 2>/dev/null \
-      | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\(.*\)",\{0,1\}$/\1/p')"
+      | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\(.*\)",\{0,1\}$/\1/p' || true)"
     update_release_tag_valid "$latest" || latest=""
     update_cache_write "$latest" || true
   fi
