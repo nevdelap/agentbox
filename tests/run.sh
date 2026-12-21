@@ -4005,13 +4005,14 @@ assert_eq "rate-limited result is empty" "" "$(cat "$AB_UPDATE_CACHE")"
 assert_eq "rate-limited result has no notice" 0 \
   "$(printf '%s\n' "$_task10_rate_output" | grep -c 'newer release' || true)"
 
+# (v99.0.0 stands in for "a release newer than AB_VERSION", so releases need no test edit.)
 # A valid newer tag is surfaced as a courtesy notice while the helper still returns success and
 # stores the validated tag for the next hourly check.
 touch -d '2 hours ago' "$AB_UPDATE_CACHE"
-curl() { printf '%s\n' '{' '  "tag_name": "v0.0.12"' '}'; }
+curl() { printf '%s\n' '{' '  "tag_name": "v99.0.0"' '}'; }
 _task10_newer_output="$(check_for_update 2>&1)"; _task10_update_rc=$?
 assert_eq "newer release check succeeds" 0 "$_task10_update_rc"
-assert_eq "newer release is cached" v0.0.12 "$(cat "$AB_UPDATE_CACHE")"
+assert_eq "newer release is cached" v99.0.0 "$(cat "$AB_UPDATE_CACHE")"
 assert_eq "newer release notice is shown" 1 \
   "$(printf '%s\n' "$_task10_newer_output" | grep -c 'newer release is available' || true)"
 
