@@ -930,6 +930,60 @@ assert_eq "stopped mismatch requests recreate" "1" "$policy_needs_recreate"
 policy_preflight rebuild >/dev/null 2>&1
 assert_eq "rebuild record preserves recorded Git" false "${policy_resolved_effective[git_enabled]}"
 assert_eq "rebuild record resets omitted grant" false "${policy_resolved_effective[github_grant]}"
+# Resolution table for the sound grant, using the same lifecycle mocks: the CLI flag sets it, a
+# recorded grant is preserved by start, rebuild revokes it unless the flag is repeated, and
+# nothing recorded means off. Each row is checked for the effective value and where it came from.
+mapfile -t _sound_policy_names < <(compgen -v policy_)
+_saved_sound_policy_vars="$(declare -p "${_sound_policy_names[@]}" 2>/dev/null)"; unset _sound_policy_names
+_saved_sound_inspect_fn="$(declare -f policy_inspect_recorded)"
+_saved_sound_present_tbl_fn="$(declare -f sound_socket_present)"
+sound_socket_present() { return 0; }
+mock_rec_status=valid; mock_rec_sound=0
+policy_inspect_recorded() {
+  policy_recorded_status="$mock_rec_status"; policy_recorded_classification="$mock_rec_status"; policy_recorded_git_enabled=1; policy_recorded_grant_gh=0
+  policy_recorded_grant_all_of_dot_ssh=0; policy_recorded_grant_sound="$mock_rec_sound"
+  policy_recorded_digest="sha256:$(policy_digest_for 1 0 0)"
+  if [ "$mock_rec_status" = absent ]; then policy_recorded_lifecycle_state=absent; elif [ "$mock_running" = 1 ]; then policy_recorded_lifecycle_state=running; else policy_recorded_lifecycle_state=stopped; fi
+}
+_sound_row() { # mode cli(""|1) recorded-status recorded-sound want-value want-source
+  local mode="$1" cli="$2" status="$3" rec="$4" want_value="$5" want_source="$6"
+  mock_rec_status="$status"; mock_rec_sound="$rec"; policy_cli_grant_sound="$cli"
+  policy_preflight "$mode" >/dev/null 2>&1
+  assert_eq "sound $mode cli=${cli:-unset} recorded=$status/$rec value" "$want_value" "$policy_grant_sound"
+  assert_eq "sound $mode cli=${cli:-unset} recorded=$status/$rec source" "$want_source" "$policy_grant_sound_source"
+}
+mock_running=0; policy_apply=0
+_sound_row start "" valid 0 0 recorded
+_sound_row start "" valid 1 1 recorded
+_sound_row start 1 valid 0 1 cli
+_sound_row start 1 valid 1 1 cli
+_sound_row rebuild "" valid 1 0 rebuild-default
+_sound_row rebuild 1 valid 0 1 cli
+_sound_row rebuild 1 valid 1 1 cli
+_sound_row start "" absent "" 0 default
+_sound_row start 1 absent "" 1 cli
+# A grant that differs from the running container is a policy change: refused unless --apply,
+# then the container is recreated. Matching state needs no recreate.
+mock_running=1; mock_rec_status=valid
+mock_rec_sound=0; policy_cli_grant_sound=1; policy_apply=0
+assert_eq "running container without the grant refuses --grant-sound" 1 "$(policy_preflight start >/dev/null 2>&1; echo $?)"
+policy_apply=1
+policy_preflight start >/dev/null 2>&1; _sound_apply_rc=$?
+assert_eq "--apply permits adding the sound grant" 0 "$_sound_apply_rc"
+assert_eq "--apply recreates for the sound grant" 1 "$policy_needs_recreate"
+mock_rec_sound=1; policy_apply=0
+policy_preflight start >/dev/null 2>&1; _sound_same_rc=$?
+assert_eq "matching sound grant needs no apply" 0 "$_sound_same_rc"
+assert_eq "matching sound grant needs no recreate" 0 "$policy_needs_recreate"
+_sound_cli() { policy_cli_grant_sound="$1"; }; _sound_cli ""
+assert_eq "sound flag is unset for the recorded-only case" "" "$policy_cli_grant_sound"
+mock_rec_sound=1; policy_apply=0
+policy_preflight start >/dev/null 2>&1
+assert_eq "recorded grant alone needs no recreate" 0 "$policy_needs_recreate"
+unset -f _sound_row _sound_cli
+eval "$_saved_sound_inspect_fn"; eval "$_saved_sound_present_tbl_fn"
+eval "${_saved_sound_policy_vars//declare -/declare -g -}"; unset _saved_sound_policy_vars
+mock_running=0
 # A stale or invalid container gives rebuild no Git setting to inherit. The refusal must say how
 # to proceed, not just print its reason code.
 policy_inspect_recorded() {
@@ -2922,6 +2976,7 @@ _saved_task7_grant_recheck_fn="$(declare -f grant_sources_recheck)"
 _saved_task7_docker_fn="$(declare -f docker)"
 _task7_events="$(mktemp)"
 require_sysbox() { :; }; require_jj_state_mount() { :; }; warn_legacy_files() { :; }
+_task7_run_args="$(mktemp)"
 task7_running=0; task7_exists=0
 is_running() { [ "$task7_running" = 1 ]; }; exists() { [ "$task7_exists" = 1 ]; }
 build_image() { printf '%s' agentbox:task7-image; }
@@ -2935,6 +2990,7 @@ docker() {
     run)
       test -f "$operation_record_path" && printf 'record-before-run\n' >>"$_task7_events"
       printf 'run\n' >>"$_task7_events"
+      printf '%s\n' "$*" >"$_task7_run_args"
       ;;
     stop|rm)
       test -f "$operation_record_path" && printf 'record-before-%s\n' "$1" >>"$_task7_events"
@@ -2959,6 +3015,48 @@ assert_eq "running apply returns" 0 "$_task7_apply_rc"
 assert_eq "running apply stops before remove" $'record-before-stop\nstop\nrecord-before-rm\nrm\nrecord-before-run\nrun' "$(sed -n '1,6p' "$_task7_events")"
 if [ -f "$operation_record_path" ]; then _task7_file_rc=0; else _task7_file_rc=1; fi
 assert_eq "running apply removes completed record" 1 "$_task7_file_rc"
+# The sound arguments must reach `docker run` at both creation sites: cmd_start's recreate path
+# and the rebuild path in main. Capture the real argument list and compare with and without the
+# grant, so a refactor that drops the append at either site is caught.
+_saved_task7_sound_present_fn="$(declare -f sound_socket_present)"
+sound_socket_present() { return 0; }
+_task7_assert_sound_args() { # label, expected presence (1 or 0), run-args file
+  local label="$1" want="$2" file="$3" got=0
+  if grep -q -e '--env PULSE_SERVER=unix:/run/pulse-host/native' "$file" \
+    && grep -q -e '--env AUDIODRIVER=pulseaudio' "$file" \
+    && grep -q -e 'dst=/run/pulse-host' "$file"; then got=1; fi
+  assert_eq "$label" "$want" "$got"
+}
+for _task7_sound in 1 0; do
+  policy_grant_sound="$_task7_sound"
+  task7_running=0; task7_exists=0; policy_needs_recreate=0; operation_record_active=0
+  : >"$_task7_run_args"
+  cmd_start >/dev/null 2>&1
+  _task7_assert_sound_args "start passes sound args to docker run only with the grant ($_task7_sound)" "$_task7_sound" "$_task7_run_args"
+done
+policy_grant_sound=0
+# The same check through `main rebuild`, which assembles its own docker run arguments. Only the
+# policy and lifecycle boundaries are mocked; parsing, the operation record and the docker run
+# call are real.
+_saved_task7_rb_begin_fn="$(declare -f policy_operation_begin)"
+_saved_task7_rb_preflight_fn="$(declare -f policy_preflight)"
+_saved_task7_rb_update_fn="$(declare -f check_for_update)"
+_saved_task7_rb_nested_fn="$(declare -f require_no_nested_mounts)"
+_saved_task7_rb_prune_fn="$(declare -f prune_images)"
+policy_operation_begin() { return 0; }
+policy_preflight() { policy_decision_kind=create; policy_decision_execution_allowed=1; policy_decision_update_allowed=0; policy_decision_mutation_allowed=1; return 0; }
+check_for_update() { :; }; require_no_nested_mounts() { return 0; }; prune_images() { :; }
+for _task7_sound in 1 0; do
+  policy_grant_sound="$_task7_sound"
+  task7_running=0; task7_exists=0; policy_needs_recreate=0; operation_record_active=0; operation_record_path=""
+  : >"$_task7_run_args"
+  ( main rebuild ) >/dev/null 2>&1; _task7_rb_rc=$?
+  assert_eq "rebuild with sound=$_task7_sound completes" 0 "$_task7_rb_rc"
+  _task7_assert_sound_args "rebuild passes sound args to docker run only with the grant ($_task7_sound)" "$_task7_sound" "$_task7_run_args"
+done
+policy_grant_sound=0
+eval "$_saved_task7_rb_begin_fn"; eval "$_saved_task7_rb_preflight_fn"; eval "$_saved_task7_rb_update_fn"
+eval "$_saved_task7_rb_nested_fn"; eval "$_saved_task7_rb_prune_fn"
 unset -f require_sysbox require_jj_state_mount warn_legacy_files is_running exists build_image
 unset -f prepare_host_state add_policy_mounts build_user_mounts wait_jj_state readiness_adapter
 unset -f policy_verify_applied_state connect_networks policy_final_mutation_guard policy_final_mount_guard
@@ -2970,6 +3068,7 @@ eval "$_saved_task7_wait_jj_fn"; eval "$_saved_task7_ready_fn"; eval "$_saved_ta
 eval "$_saved_task7_connect_fn"; eval "$_saved_task7_final_fn"; eval "$_saved_task7_mount_guard_fn"
 eval "$_saved_task7_recheck_fn"; eval "$_saved_task7_grant_validate_fn"; eval "$_saved_task7_grant_recheck_fn"
 eval "$_saved_task7_docker_fn"
+eval "$_saved_task7_sound_present_fn"; unset -f _task7_assert_sound_args; rm -f "$_task7_run_args"
 rm -f "$_task7_events"
 XDG_STATE_HOME="$_saved_task7_xdg"; lock_identity="$_saved_task7_identity"
 cname="$_saved_task7_cname"; dvol="$_saved_task7_dvol"; jvol="$_saved_task7_jvol"
