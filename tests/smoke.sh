@@ -73,7 +73,7 @@ ab_parse_env_line() {
 # --- executable body (skipped when sourced for tests) ---------------------------
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 
-if ! docker inspect -f '{{.State.Running}}' "$cname" 2>/dev/null | grep -q true; then
+if ! grep -q true < <(docker inspect -f '{{.State.Running}}' "$cname" 2>/dev/null); then
   echo "smoke: container $cname is not running — start it first:  ab start" >&2
   exit 1
 fi

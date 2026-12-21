@@ -1271,8 +1271,8 @@ verify_result_record() {
   for expected in P13-01 P13-02 P13-03 P13-04 P13-05 P13-06 P13-07 P13-08 P13-09; do
     row_block="$(sed -n "/^id = \"$expected\"$/,/^diagnostic =/p" "$RESULT_FILE")"
     case "$result_status" in
-      pass) printf '%s\n' "$row_block" | grep -qx 'status = "pass"' || return 1 ;;
-      blocked) printf '%s\n' "$row_block" | grep -Eq '^status = "(pass|blocked)"$' || return 1 ;;
+      pass) grep -qx 'status = "pass"' <<<"$row_block" || return 1 ;;
+      blocked) grep -Eq '^status = "(pass|blocked)"$' <<<"$row_block" || return 1 ;;
       fail) : ;;
       *) return 1 ;;
     esac
@@ -1286,7 +1286,7 @@ verify_result_record() {
       [ "$blocked_rows" -eq 9 ] || return 1
     else
       grep -q '^status = "fail"$' "$RESULT_FILE" || return 1
-      sed -n '/^id = /,/^diagnostic =/p' "$RESULT_FILE" | grep -q '^status = "fail"$' || return 1
+      grep -q '^status = "fail"$' < <(sed -n '/^id = /,/^diagnostic =/p' "$RESULT_FILE") || return 1
     fi
   fi
   if [ "$CLEANUP_ELIGIBLE" -eq 1 ]; then
@@ -1297,7 +1297,7 @@ verify_result_record() {
 ensure_all_rows_recorded() {
   local expected
   for expected in P13-01 P13-02 P13-03 P13-04 P13-05 P13-06 P13-07 P13-08 P13-09; do
-    if ! printf '%s\n' "${ROW_IDS[@]}" | grep -Fxq "$expected"; then
+    if ! grep -Fxq "$expected" < <(printf '%s\n' "${ROW_IDS[@]}"); then
       record_row "$expected" blocked "not run because $CURRENT_ROW failed"
     fi
   done

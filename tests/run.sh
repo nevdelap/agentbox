@@ -556,7 +556,7 @@ assert_eq "resolved policy label count" 5 "${#policy_resolved_labels[@]}"
 assert_eq "resolved policy has all top-level sections" 1 "$(
   _record="$(policy_resolved_record)"
   for _section in effective global machine project machine_project label_values recorded_state; do
-    printf '%s\n' "$_record" | grep -q "^${_section}\." || exit 1
+    grep -q "^${_section}\." <<<"$_record" || exit 1
   done
   echo 1
 )"

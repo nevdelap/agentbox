@@ -2657,7 +2657,7 @@ connect_networks() {
       operation_connect_network_status=degraded
       operation_network_outcomes="${operation_network_outcomes:+$operation_network_outcomes,}$net=failed"
       continue; }
-    if printf '%s' "$members" | tr ' ' '\n' | grep -qxF "$cname"; then
+    if grep -qxF "$cname" < <(tr " " "\n" <<<"$members"); then
       ok=$((ok+1))   # already attached — idempotent, stay quiet
       operation_network_outcomes="${operation_network_outcomes:+$operation_network_outcomes,}$net=attached"
       continue
@@ -2921,8 +2921,9 @@ container_has_mount_destination() {
     [ "${policy_container_snapshot_mount_sources[$1]+present}" = present ]
     return
   fi
-  docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' "$cname" 2>/dev/null \
-    | grep -qxF "$1"
+  local destinations
+  destinations="$(docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' "$cname" 2>/dev/null)" || return 1
+  grep -qxF "$1" <<<"$destinations"
 }
 
 container_git_mount_source() {
@@ -4185,7 +4186,7 @@ cmd_start() {
   # Wait only for the jj state ownership repair. The entrypoint brings inner dockerd up in the
   # background; `ab claude`/`ab exec` do not need to wait for it, and inner-docker callers find
   # it ready shortly after.
-  operation_phase=nested-readiness
+  operation_phase='nested-readiness'
   operation_readiness_result=starting
   operation_record_update nested-readiness in-progress "" || exit 1
   if ! wait_jj_state; then
@@ -4759,7 +4760,7 @@ main() {
     if [ "$operation_connect_network_status" != ok ]; then
       operation_record_failure network-degraded "one or more optional networks could not be attached" || exit 1
     fi
-    operation_phase=nested-readiness
+    operation_phase='nested-readiness'
     operation_readiness_result=starting
     operation_record_update nested-readiness in-progress "" || exit 1
     if ! readiness_adapter; then
