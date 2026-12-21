@@ -654,6 +654,8 @@ For the local source gate, run `just qformat`, `just qlint`, `just qtest`, and
   exactly agentbox — and it also keeps Codex from launching `bubblewrap`, which
   Sysbox blocks the `/proc` mount for anyway (so `bubblewrap` is deliberately
   not installed).
+- The Codex wrapper also passes `--no-daemon`, which runs the interactive CLI
+  without Codex's shared background server.
 
 ## License
 

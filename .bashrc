@@ -28,8 +28,8 @@ claude() {
 }
 
 codex() {
-  warn "Running Codex with --dangerously-bypass-approvals-and-sandbox!"
-  command codex --dangerously-bypass-approvals-and-sandbox "$@"
+  warn "Running Codex with --dangerously-bypass-approvals-and-sandbox --no-daemon!"
+  command codex --dangerously-bypass-approvals-and-sandbox --no-daemon "$@"
 }
 
 export -f warn claude codex
