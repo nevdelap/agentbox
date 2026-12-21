@@ -3981,6 +3981,12 @@ check_for_update >/dev/null 2>&1; _task10_update_rc=$?
 assert_eq "offline update check succeeds" 0 "$_task10_update_rc"
 assert_eq "offline result is atomically cached" "" "$(cat "$AB_UPDATE_CACHE")"
 assert_eq "offline cache remains private" 600 "$(stat -c '%a' "$AB_UPDATE_CACHE")"
+# ab runs under `set -euo pipefail`: a failing curl in the update-check pipeline must not abort it
+# (regression guard for #57). The outer test shell has no errexit, so check in a subshell with it.
+touch -d '2 hours ago' "$AB_UPDATE_CACHE"
+curl() { return 22; }
+_task10_errexit_out="$( (set -euo pipefail; check_for_update >/dev/null 2>&1; echo survived) )"
+assert_eq "failing curl does not abort under set -e/pipefail" survived "$_task10_errexit_out"
 printf '%s' 'unsupported' >"$AB_UPDATE_CACHE"; chmod 600 "$AB_UPDATE_CACHE"; touch -d '2 hours ago' "$AB_UPDATE_CACHE"
 curl() { printf '%s\n' '{' '  "tag_name": "stable"' '}'; }
 check_for_update >/dev/null 2>&1; _task10_update_rc=$?
