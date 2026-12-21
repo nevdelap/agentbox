@@ -19,8 +19,14 @@ _format-just:
 _format-markdown:
     @{{ UV_ENV }} uv tool run --with mdformat-gfm --with mdformat-frontmatter mdformat --number {{ MARKDOWN_FILES }}
 
+# nixfmt runs in a fresh container that must fetch and unpack all of nixpkgs, which takes minutes,
+# so skip it when no .nix file has changed since main. Anywhere jj cannot say (a plain checkout
+# such as CI's) it always formats.
 _format-nix:
-    @docker run --rm -v "$PWD:/work" -w /work {{ NIX_IMAGE }} nix --extra-experimental-features 'nix-command flakes' run 'nixpkgs#nixfmt-rfc-style' -- /work/sysbox.nix
+    @if files="$(jj diff --from main --to @ --name-only 2>/dev/null)" && ! grep -q '\.nix$' <<<"$files"; then \
+        exit 0; \
+    fi; \
+    docker run --rm -v "$PWD:/work" -w /work {{ NIX_IMAGE }} nix --extra-experimental-features 'nix-command flakes' run 'nixpkgs#nixfmt-rfc-style' -- /work/sysbox.nix
 
 # Apply formatters; CI also requires the submitted tree to stay unchanged.
 format:
@@ -60,7 +66,7 @@ _lint-yaml:
     @{{ UV_ENV }} uv tool run yamllint --strict -d relaxed {{ YAML_FILES }}
 
 # Run all linters and the commit-description policy.
-lint:
+lint: format
     @just commit-check
     @just _lint-docker
     @just _lint-markdown
