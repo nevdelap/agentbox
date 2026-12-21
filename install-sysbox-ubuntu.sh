@@ -15,10 +15,18 @@
 #
 set -euo pipefail
 
-VERSION="${SYSBOX_VERSION:-0.7.0}"
+VERSION="${SYSBOX_VERSION:-0.7.1}"
 ARCH="$(dpkg --print-architecture 2>/dev/null || uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')"
-URL="https://downloads.nestybox.com/sysbox/releases/v${VERSION}/sysbox-ce_${VERSION}-0.linux_${ARCH}.deb"
-DEB="/tmp/sysbox-ce_${VERSION}-0.linux_${ARCH}.deb"
+# v0.7.1 moved the .deb to GitHub releases and dropped the "-0" package revision; v0.7.0 and
+# earlier are only at the old downloads.nestybox.com location with it.
+case "$VERSION" in
+  0.7.0 | 0.6.* | 0.5.* | 0.4.*)
+    URL="https://downloads.nestybox.com/sysbox/releases/v${VERSION}/sysbox-ce_${VERSION}-0.linux_${ARCH}.deb"
+    DEB="/tmp/sysbox-ce_${VERSION}-0.linux_${ARCH}.deb" ;;
+  *)
+    URL="https://github.com/nestybox/sysbox/releases/download/v${VERSION}/sysbox-ce_${VERSION}.linux_${ARCH}.deb"
+    DEB="/tmp/sysbox-ce_${VERSION}.linux_${ARCH}.deb" ;;
+esac
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "install-sysbox: must run as root (try: sudo bash $0)" >&2
