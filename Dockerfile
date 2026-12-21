@@ -46,12 +46,21 @@ RUN sed -i 's/Components: main restricted/Components: main restricted universe/'
           git="$(apt_version git)" \
           jq="$(apt_version jq)" \
           less="$(apt_version less)" \
+          libasound2-plugins="$(apt_version libasound2-plugins)" \
+          libasound2t64="$(apt_version libasound2t64)" \
+          libsox-fmt-alsa="$(apt_version libsox-fmt-alsa)" \
           moreutils="$(apt_version moreutils)" \
           openssh-client="$(apt_version openssh-client)" \
           ripgrep="$(apt_version ripgrep)" \
           socat="$(apt_version socat)" \
+          sox="$(apt_version sox)" \
           tmux="$(apt_version tmux)" \
     && rm -rf /var/lib/apt/lists/*
+
+# ALSA clients (Claude Code voice calls load libasound) have no raw sound devices to open in the
+# container, so send the default PCM and control to the host's PipeWire/PulseAudio server, whose
+# directory `ab --grant-sound` mounts (PULSE_SERVER). Without that grant there is no default device.
+RUN printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' > /etc/asound.conf
 
 # Jujutsu (Ubuntu's resolute repositories do not provide a binary package). Use the upstream
 # musl release binary rather than compiling the large jj-cli crate. GitHub's latest-release API
