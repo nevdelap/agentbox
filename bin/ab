@@ -3833,6 +3833,12 @@ policy_preflight() {
     fi
     if [ "$policy_operation_status" = invalid-record ]; then
       policy_fail "${operation_diagnostic:-invalid operation record at ${operation_record_path:-unknown}; run ab start --apply or ab rebuild}"
+    elif [ "$mode" = rebuild ] && [ "$policy_decision_reason_code" = ambiguous-git-state ]; then
+      # A stale or invalid container gives rebuild no Git setting to inherit, and the bare reason
+      # code does not say what to do, so name the ways out. Reconciling can itself be impossible
+      # (a recorded sound grant needs the host sound server running), so the last resort is to
+      # discard the container, which is why destroy is named too.
+      policy_fail "this container's recorded policy is ${policy_recorded_classification}${policy_recorded_detail:+ ($policy_recorded_detail)}, and rebuild will not choose a Git setting for it; run \`ab start --apply\` to reconcile it with its current image and then \`ab rebuild\`, pass --no-git to rebuild without Git, or \`ab destroy\` it and start again"
     else
       policy_fail "${policy_decision_reason_code}; use the explicit apply/reconciliation path"
     fi
@@ -4397,6 +4403,16 @@ cmd_config() {
     if [ "$policy_grant_all_of_dot_ssh_source" = default ]; then config_grant_all_of_dot_ssh="$policy_recorded_grant_all_of_dot_ssh"; config_grant_all_of_dot_ssh_source=recorded; fi
     if [ "$policy_grant_sound_source" = default ]; then config_grant_sound="$policy_recorded_grant_sound"; config_grant_sound_source=recorded; fi
   fi
+  # Keep the structured record aligned with the effective values and origins shown below.
+  policy_git_enabled="$config_git_enabled"
+  policy_grant_gh="$config_grant_gh"
+  policy_grant_all_of_dot_ssh="$config_grant_all_of_dot_ssh"
+  policy_grant_sound="$config_grant_sound"
+  policy_git_source="$config_git_source"
+  policy_grant_gh_source="$config_grant_gh_source"
+  policy_grant_all_of_dot_ssh_source="$config_grant_all_of_dot_ssh_source"
+  policy_grant_sound_source="$config_grant_sound_source"
+  policy_resolved_update
   echo "agentbox $AB_VERSION"
   local root_note=""
   [ -d "$AB_CFG_ROOT" ] || root_note="   (absent — no per-host config on this machine)"

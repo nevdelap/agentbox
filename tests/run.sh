@@ -930,6 +930,20 @@ assert_eq "stopped mismatch requests recreate" "1" "$policy_needs_recreate"
 policy_preflight rebuild >/dev/null 2>&1
 assert_eq "rebuild record preserves recorded Git" false "${policy_resolved_effective[git_enabled]}"
 assert_eq "rebuild record resets omitted grant" false "${policy_resolved_effective[github_grant]}"
+# A stale or invalid container gives rebuild no Git setting to inherit. The refusal must say how
+# to proceed, not just print its reason code.
+policy_inspect_recorded() {
+  policy_recorded_status=stale; policy_recorded_classification=stale
+  policy_recorded_detail='sound grant is true but /run/pulse-host is not mounted'
+  policy_recorded_git_enabled=1; policy_recorded_grant_gh=0; policy_recorded_grant_all_of_dot_ssh=0
+  policy_recorded_digest="sha256:old"
+}
+_stale_out="$(policy_preflight rebuild 2>&1)"; _stale_rc=$?
+assert_eq "stale rebuild without a Git choice refuses" 1 "$_stale_rc"
+case "$_stale_out" in *"sound grant is true but /run/pulse-host is not mounted"*) ok "stale rebuild message names the mismatch";; *) fail "stale rebuild detail" "mismatch detail" "$_stale_out";; esac
+case "$_stale_out" in *"\`ab start --apply\`"*"--no-git"*"\`ab destroy\`"*) ok "stale rebuild message names every way out";; *) fail "stale rebuild hint" "start --apply, --no-git and destroy" "$_stale_out";; esac
+case "$_stale_out" in *"ambiguous-git-state"*) fail "stale rebuild message" "no bare reason code" "$_stale_out";; *) ok "stale rebuild message is not the bare reason code";; esac
+case "$_stale_out" in *"recorded policy is stale"*) ok "stale rebuild message names the classification";; *) fail "stale rebuild classification" "recorded policy is stale" "$_stale_out";; esac
 unset -f policy_load_host policy_inspect_recorded exists is_running validate_git_blocker
 eval "$_saved_load_host_fn"
 eval "$_saved_inspect_fn"
@@ -3733,6 +3747,13 @@ policy_load_host() {
   policy_git_source=machine_project; policy_grant_gh_source=machine
   policy_grant_all_of_dot_ssh_source=project; policy_updates_source=global
   policy_grant_sound=1; policy_grant_sound_source=cli
+  # The config-sync test runs the report with no host flags at all, so that every value must come
+  # from the recorded container.
+  if [ "${_task9_host_defaults:-0}" = 1 ]; then
+    policy_grant_gh=0; policy_grant_all_of_dot_ssh=0; policy_grant_sound=0
+    policy_git_source=default; policy_grant_gh_source=default
+    policy_grant_all_of_dot_ssh_source=default; policy_grant_sound_source=default
+  fi
   return 0
 }
 policy_preflight() {
@@ -3757,6 +3778,9 @@ policy_inspect_recorded() {
     policy_recorded_lifecycle_state=stopped
     policy_recorded_git_enabled=0; policy_recorded_grant_gh=0; policy_recorded_grant_all_of_dot_ssh=1
     policy_recorded_grant_sound=0
+    if [ "${_task9_recorded_grants:-0}" = 1 ]; then
+      policy_recorded_grant_gh=1; policy_recorded_grant_all_of_dot_ssh=1; policy_recorded_grant_sound=1
+    fi
     policy_recorded_digest=sha256:recorded
   fi
   return 0
@@ -3812,6 +3836,16 @@ assert_eq "invalid config suppresses update request" 0 \
   "$(grep -c '^update$' "$_task9_config_update_trace" || true)"
 assert_eq "invalid config exposes repair direction" 1 \
   "$(printf '%s\n' "$_task9_config_output" | grep -c 'invalid operation record; repair with ab start --apply')"
+# `ab config` falls back to the recorded container's settings when the host supplied none. The
+# resolved record it builds must carry those same values for every grant, not the raw host
+# defaults that the report no longer shows.
+_task9_config_invalid=0; _task9_host_defaults=1; _task9_recorded_grants=1
+_config_record="$( (policy_preflight config >/dev/null 2>&1; cmd_config >/dev/null 2>&1
+  printf '%s %s %s %s %s' "${policy_resolved_effective[git_enabled]}" "${policy_resolved_effective[github_grant]}" \
+    "${policy_resolved_effective[ssh_grant_all]}" "${policy_resolved_effective[sound_grant]}" \
+    "${policy_resolved_source[sound_grant]}") 2>&1 )"
+assert_eq "config record adopts every recorded grant and names the source" \
+  "false true true true recorded" "$_config_record"
 rm -rf "$_task9_config_root"; rm -f "$_task9_config_update_trace"
 AB_CFG_ROOT="$_saved_cfg_root"; MACHINE="$_saved_machine"; PROJECT_DIR="$_saved_project"
 unset -f policy_operation_begin policy_load_host policy_preflight policy_resolution_recheck

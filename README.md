@@ -705,7 +705,11 @@ For the local source gate, run `just qformat`, `just qlint`, `just qtest`, and
   Sysbox blocks the `/proc` mount for anyway (so `bubblewrap` is deliberately
   not installed).
 - The Codex wrapper also passes `--no-daemon`, which runs the interactive CLI
-  without Codex's shared background server.
+  without Codex's shared background server. The maintainer found Codex failing
+  in the container without it; the error was not recorded and the cause is
+  undocumented, and no other documented way to turn the server off was found.
+  The flag needs a Codex release that has it (reportedly 0.157 or later, not
+  verified), and `CODEX_RELEASE` defaults to `latest`.
 
 ## License
 
