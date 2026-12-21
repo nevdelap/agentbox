@@ -552,7 +552,13 @@ assert_eq "machine/project tier Git value" false "${policy_tier_git_enabled[mach
 assert_eq "omitted tier field is unset" unset "${policy_tier_updates_check[machine]}"
 assert_eq "resolved policy effective Git" false "${policy_resolved_effective[git_enabled]}"
 assert_eq "resolved policy source tier" machine_project "${policy_resolved_source[git_enabled]}"
-assert_eq "resolved policy label count" 5 "${#policy_resolved_labels[@]}"
+assert_eq "sound grant defaults off in resolved policy" false "${policy_resolved_effective[sound_grant]}"
+assert_eq "sound grant default source is clear" default "${policy_resolved_source[sound_grant]}"
+assert_eq "resolved policy label count" 6 "${#policy_resolved_labels[@]}"
+_record="$(policy_resolved_record)"
+assert_eq "resolved record includes sound effective value" 1 "$(printf '%s\n' "$_record" | grep -c '^effective.sound_grant=false$')"
+assert_eq "resolved record includes sound source" 1 "$(printf '%s\n' "$_record" | grep -c '^source.sound_grant=default$')"
+assert_eq "resolved record includes absent recorded sound state" 1 "$(printf '%s\n' "$_record" | grep -c '^recorded_state.sound_grant=none$')"
 assert_eq "resolved policy has all top-level sections" 1 "$(
   _record="$(policy_resolved_record)"
   for _section in effective global machine project machine_project label_values recorded_state; do
@@ -616,7 +622,8 @@ _saved_namespace_labels_fn="$(declare -f policy_snapshot_namespace_labels 2>/dev
 _saved_mount_dest_fn="$(declare -f policy_snapshot_has_mount_destination 2>/dev/null || true)"
 _saved_git_source_fn="$(declare -f policy_snapshot_git_mount_source 2>/dev/null || true)"
 _saved_container_snapshot_fn="$(declare -f policy_container_snapshot 2>/dev/null || true)"
-mock_version=""; mock_git=""; mock_gh=""; mock_ssh=""; mock_digest=""
+mock_version=""; mock_git=""; mock_gh=""; mock_ssh=""; mock_digest=""; mock_old_sound=""
+mock_sound_socket=""
 mock_git_mount=0; mock_git_source=""; mock_gitconfig_mount=0; mock_xdg_gitconfig_mount=0
 mock_gh_mount=0; mock_ssh_mount=0; mock_known_hosts_mount=0
 mock_container_exists=1; mock_container_running=1; mock_snapshot_calls=0
@@ -632,6 +639,7 @@ policy_container_snapshot() {
   [ -n "$mock_gh" ] && policy_container_snapshot_labels["org.agentbox.policy.github_grant"]="$mock_gh"
   [ -n "$mock_ssh" ] && policy_container_snapshot_labels["org.agentbox.policy.ssh_grant_all"]="$mock_ssh"
   [ -n "$mock_digest" ] && policy_container_snapshot_labels["org.agentbox.policy.digest"]="$mock_digest"
+  [ -n "$mock_old_sound" ] && policy_container_snapshot_labels["agentbox.grant-sound"]="$mock_old_sound"
   [ -n "${mock_old_gh-}" ] && policy_container_snapshot_labels["agentbox.grant-gh"]="$mock_old_gh"
   [ -n "${mock_old_ssh-}" ] && policy_container_snapshot_labels["agentbox.grant-all-of-dot-ssh"]="$mock_old_ssh"
   [ "$mock_git_mount" = 1 ] && policy_container_snapshot_mount_sources[/usr/bin/git]="$mock_git_source"
@@ -640,6 +648,8 @@ policy_container_snapshot() {
   [ "$mock_gh_mount" = 1 ] && policy_container_snapshot_mount_sources[/home/agentbox/.config/gh]=legacy
   [ "$mock_ssh_mount" = 1 ] && policy_container_snapshot_mount_sources[/home/agentbox/.ssh]=legacy
   [ "$mock_known_hosts_mount" = 1 ] && policy_container_snapshot_mount_sources[/home/agentbox/.ssh/known_hosts]=legacy
+  # shellcheck disable=SC2154 # sound_socket_destination is defined by the sourced bin/ab
+  [ -z "$mock_sound_socket" ] || policy_container_snapshot_mount_sources["$sound_server_mount"]="$mock_sound_socket"
   policy_container_snapshot_ready=1
 }
 policy_snapshot_namespace_labels() { :; }
@@ -650,6 +660,7 @@ policy_snapshot_label() {
     org.agentbox.policy.github_grant) printf '%s' "$mock_gh" ;;
     org.agentbox.policy.ssh_grant_all) printf '%s' "$mock_ssh" ;;
     org.agentbox.policy.digest) printf '%s' "$mock_digest" ;;
+    agentbox.grant-sound) printf '%s' "$mock_old_sound" ;;
     agentbox.grant-gh) printf '%s' "${mock_old_gh-}" ;;
     agentbox.grant-all-of-dot-ssh) printf '%s' "${mock_old_ssh-}" ;;
   esac
@@ -698,6 +709,10 @@ assert_eq "one GH label without mount is invalid" "invalid" "$policy_recorded_st
 mock_old_gh=bad; mock_gh_mount=0
 policy_inspect_recorded
 assert_eq "malformed old GH label is invalid" "invalid" "$policy_recorded_status"
+mock_old_gh=0; mock_old_sound=bad
+policy_inspect_recorded
+assert_eq "malformed old sound label is invalid" "invalid" "$policy_recorded_status"
+mock_old_gh=bad; mock_old_sound=""
 mock_container_exists=0
 policy_inspect_recorded
 assert_eq "absent container classification" "absent" "$policy_recorded_classification"
@@ -738,6 +753,66 @@ mock_git=false; mock_digest="sha256:$(policy_digest_for 0 0 0)"; mock_gitconfig_
 policy_inspect_recorded
 assert_eq "versioned no-Git matching mounts are valid" "valid" "$policy_recorded_classification"
 
+# The container's mounts must agree with the recorded sound grant. Exercise both directions of
+# mismatch, a socket mounted from the wrong place, a matching opt-in, and a recorded grant while
+# the host's sound server is stopped (its socket absent): the check compares against the expected
+# path, not against whether the socket exists right now.
+_snd_saved_socket="$sound_server_dir"
+sound_server_dir=/run/user/1000/pulse; sound_socket_source=$sound_server_dir/native
+mock_version=1; mock_git=true; mock_gh=false; mock_ssh=false
+mock_sound_socket="$sound_server_dir"; mock_old_sound=0
+mock_git_mount=0; mock_git_source=""
+mock_digest="sha256:$(policy_digest_for 1 0 0)"
+policy_inspect_recorded
+assert_eq "false sound grant with a mounted sound socket is stale" stale "$policy_recorded_classification"
+assert_eq "false sound socket contradiction is explained" 1 \
+  "$(printf '%s' "$policy_recorded_detail" | grep -c 'sound grant is false but')"
+mock_old_sound=1; mock_sound_socket=""
+policy_inspect_recorded
+assert_eq "true sound grant without the socket mount is stale" stale "$policy_recorded_classification"
+assert_eq "missing sound socket mount is explained" 1 \
+  "$(printf '%s' "$policy_recorded_detail" | grep -c 'is not mounted')"
+mock_sound_socket=/run/user/1001/pulse
+policy_inspect_recorded
+assert_eq "sound socket mounted from another path is stale" stale "$policy_recorded_classification"
+assert_eq "wrong sound socket source is explained" 1 \
+  "$(printf '%s' "$policy_recorded_detail" | grep -c 'expected /run/user/1000/pulse')"
+mock_sound_socket="$sound_server_dir"
+policy_inspect_recorded
+assert_eq "matching sound grant and socket mount are valid" valid "$policy_recorded_classification"
+sound_socket_present() { return 1; }
+policy_inspect_recorded
+assert_eq "recorded sound grant stays valid while the host sound server is stopped" valid "$policy_recorded_classification"
+
+# --grant-sound given explicitly on a host with no sound server socket must fail with an
+# explanation; a grant merely preserved from the container, or one with the socket present, must not.
+policy_grant_sound=1; policy_grant_sound_source=cli; sound_socket_present() { return 1; }
+_snd_out="$(require_sound_socket_for_grant 2>&1)"; _snd_rc=$?
+assert_eq "explicit --grant-sound with no sound socket fails" 1 "$_snd_rc"
+case "$_snd_out" in *"--grant-sound cannot be used on this host"*"$sound_socket_source"*"run without --grant-sound"*) ok "no-sound-socket error names the socket and the way out";; *) fail "no-sound-socket error text" "explanation naming $sound_socket_source" "$_snd_out";; esac
+sound_socket_present() { return 0; }
+require_sound_socket_for_grant >/dev/null 2>&1; assert_eq "--grant-sound with a sound socket passes" 0 $?
+sound_socket_present() { return 1; }; policy_grant_sound_source=recorded
+require_sound_socket_for_grant >/dev/null 2>&1; assert_eq "recorded grant with no socket does not block start" 0 $?
+_snd_out="$(require_sound_socket_for_grant any 2>&1)"; _snd_rc=$?
+assert_eq "recorded grant with no socket blocks creating or starting the container" 1 "$_snd_rc"
+case "$_snd_out" in *"Run \`ab rebuild\` without --grant-sound to revoke it"*) ok "recorded-grant error says how to revoke it";; *) fail "recorded-grant error hint" "revoke hint" "$_snd_out";; esac
+sound_socket_present() { return 0; }
+require_sound_socket_for_grant any >/dev/null 2>&1; assert_eq "recorded grant with the socket present may start" 0 $?
+sound_socket_present() { return 1; }
+policy_grant_sound=0; policy_grant_sound_source=cli
+require_sound_socket_for_grant >/dev/null 2>&1; assert_eq "no sound grant needs no socket" 0 $?
+policy_grant_sound=1; sound_socket_present() { return 0; }; sound_server_dir="/run/user/1,000/pulse"
+require_sound_socket_for_grant >/dev/null 2>&1; assert_eq "sound socket path with a comma is refused" 1 $?
+sound_server_dir=/run/user/1000/pulse; sound_socket_source=$sound_server_dir/native
+# shellcheck disable=SC2154 # sound_run_args is defined by the sourced bin/ab
+_snd_args=" ${sound_run_args[*]} "
+case "$_snd_args" in *" --env PULSE_SERVER=unix:/run/pulse-host/native "*) ok "sound run args point PULSE_SERVER at the mounted socket";; *) fail "PULSE_SERVER arg" "unix:/run/pulse-host/native" "$_snd_args";; esac
+case "$_snd_args" in *" --env AUDIODRIVER=pulseaudio "*) ok "sound run args select the Pulse driver for SoX";; *) fail "AUDIODRIVER arg" "pulseaudio" "$_snd_args";; esac
+case "$_snd_args" in *" --mount type=bind,src="*"/pulse,dst=/run/pulse-host "*) ok "sound run args bind-mount the host Pulse directory";; *) fail "socket mount arg" "type=bind,src=.../pulse,dst=/run/pulse-host" "$_snd_args";; esac
+sound_server_dir="$_snd_saved_socket"; sound_socket_source="$sound_server_dir/native"
+mock_old_sound=0; mock_sound_socket=""
+
 # The production seam must not combine observations from separate Docker calls. Simulate a
 # replacement immediately after the first snapshot: the replacement adds a contradictory Git
 # mount, but classification must still use the captured state and must make exactly one snapshot.
@@ -763,7 +838,9 @@ policy_container_snapshot_fixture() {
   [ -n "$mock_gh" ] && policy_container_snapshot_labels["org.agentbox.policy.github_grant"]="$mock_gh"
   [ -n "$mock_ssh" ] && policy_container_snapshot_labels["org.agentbox.policy.ssh_grant_all"]="$mock_ssh"
   [ -n "$mock_digest" ] && policy_container_snapshot_labels["org.agentbox.policy.digest"]="$mock_digest"
+  [ -n "$mock_old_sound" ] && policy_container_snapshot_labels["agentbox.grant-sound"]="$mock_old_sound"
   [ "$mock_git_mount" = 1 ] && policy_container_snapshot_mount_sources[/usr/bin/git]="$mock_git_source"
+  [ -z "$mock_sound_socket" ] || policy_container_snapshot_mount_sources["$sound_server_mount"]="$mock_sound_socket"
   policy_container_snapshot_ready=1
 }
 unset -f policy_snapshot_label policy_snapshot_namespace_labels policy_snapshot_has_mount_destination policy_snapshot_git_mount_source
@@ -1531,9 +1608,9 @@ echo "raw policy input capture (bin/ab)"
 unset AGENTBOX_NO_GIT AGENTBOX_GRANT_GH AGENTBOX_GRANT_ALL_OF_DOT_SSH
 policy_input_reset
 _raw_unset="$(printf '%s\n' \
-  cli_git_enabled=unset cli_grant_gh=unset cli_grant_ssh=unset \
+  cli_git_enabled=unset cli_grant_gh=unset cli_grant_ssh=unset cli_grant_sound=unset \
   env_git_enabled=unset env_grant_gh=unset env_grant_ssh=unset)"
-assert_eq "raw record has six unset fields" "$_raw_unset" "$(policy_input_record)"
+assert_eq "raw record has seven unset fields" "$_raw_unset" "$(policy_input_record)"
 
 for value in 1 true yes on TRUE YES ON; do
   AGENTBOX_NO_GIT="$value"; export AGENTBOX_NO_GIT
@@ -1590,6 +1667,17 @@ assert_eq "codex captures SSH grant" true "${policy_input[cli_grant_ssh]}"
 assert_eq "codex preserves command arguments" "codex --model o3" "${policy_command_args[*]}"
 parse_convenience_options bash -- --no-git
 assert_eq "bash delimiter preserves command argument" "bash --no-git" "${policy_command_args[*]}"
+parse_runtime_options start --grant-sound
+assert_eq "start captures CLI sound true" true "${policy_input[cli_grant_sound]}"
+parse_runtime_options rebuild --no-cache
+assert_eq "rebuild without the flag captures CLI sound unset" unset "${policy_input[cli_grant_sound]}"
+parse_runtime_options rebuild --grant-sound
+assert_eq "rebuild captures CLI sound true" true "${policy_input[cli_grant_sound]}"
+parse_exec_options exec --grant-sound echo hello
+assert_eq "exec captures CLI sound true" true "${policy_input[cli_grant_sound]}"
+parse_convenience_options claude --grant-sound --resume
+assert_eq "claude captures CLI sound true" true "${policy_input[cli_grant_sound]}"
+assert_eq "sound flag is not passed on to claude" "claude --resume" "${policy_command_args[*]}"
 
 _saved_docker_fn="$(declare -f docker 2>/dev/null || true)"
 _saved_update_fn="$(declare -f check_for_update 2>/dev/null || true)"
@@ -3644,6 +3732,7 @@ policy_load_host() {
   policy_git_enabled=1; policy_grant_gh=1; policy_grant_all_of_dot_ssh=1; policy_updates_check=1
   policy_git_source=machine_project; policy_grant_gh_source=machine
   policy_grant_all_of_dot_ssh_source=project; policy_updates_source=global
+  policy_grant_sound=1; policy_grant_sound_source=cli
   return 0
 }
 policy_preflight() {
@@ -3660,12 +3749,14 @@ policy_inspect_recorded() {
     policy_recorded_detail='invalid operation record; repair with ab start --apply'
     policy_recorded_lifecycle_state=stopped
     policy_recorded_git_enabled=""; policy_recorded_grant_gh=""; policy_recorded_grant_all_of_dot_ssh=""
+    policy_recorded_grant_sound=""
     policy_recorded_digest=""
   else
     policy_recorded_status=stale; policy_recorded_classification=stale
     policy_recorded_detail='recorded Git blocker mount contradicts git.enabled'
     policy_recorded_lifecycle_state=stopped
     policy_recorded_git_enabled=0; policy_recorded_grant_gh=0; policy_recorded_grant_all_of_dot_ssh=1
+    policy_recorded_grant_sound=0
     policy_recorded_digest=sha256:recorded
   fi
   return 0
@@ -3694,19 +3785,23 @@ assert_eq "config reports effective GitHub source" 1 \
   "$(printf '%s\n' "$_task9_config_output" | grep -c 'github.grant.*true (source: machine)')"
 assert_eq "config reports effective SSH source" 1 \
   "$(printf '%s\n' "$_task9_config_output" | grep -c 'ssh.grant_all.*true (source: project)')"
+assert_eq "config reports effective sound source" 1 \
+  "$(printf '%s\n' "$_task9_config_output" | grep -c 'sound.grant.*true (source: cli)')"
 assert_eq "config reports recorded labels" 1 \
-  "$(printf '%s\n' "$_task9_config_output" | grep -c 'recorded values:.*git=false.*github=false.*ssh=true')"
+  "$(printf '%s\n' "$_task9_config_output" | grep -c 'recorded values:.*git=false.*github=false.*ssh=true.*sound=false')"
+assert_eq "config reports effective-versus-recorded sound delta" 1 \
+  "$(printf '%s\n' "$_task9_config_output" | grep -c 'delta: sound.grant effective=true recorded=false')"
 assert_eq "config reports exact mount delta" 1 \
   "$(printf '%s\n' "$_task9_config_output" | grep -c 'recorded Git blocker mount contradicts git.enabled')"
 assert_eq "config reports operation state" 1 \
   "$(printf '%s\n' "$_task9_config_output" | grep -c 'operation state:.*none')"
 assert_eq "config report values align" 1 \
   "$(printf '%s\n' "$_task9_config_output" | awk '
-    /^  (git\.enabled|github\.grant|ssh\.grant_all|updates\.check|recorded container:|operation state:|operation retry:|operation diagnostic:|operation permissions:|recorded values:)/ {
+    /^  (git\.enabled|github\.grant|ssh\.grant_all|sound\.grant|updates\.check|recorded container:|operation state:|operation retry:|operation diagnostic:|operation permissions:|recorded values:)/ {
       if (substr($0, 26, 1) !~ /[^[:space:]]/ || substr($0, 25, 1) != " ") bad=1
       count++
     }
-    END { print count == 10 && !bad ? 1 : 0 }
+    END { print count == 11 && !bad ? 1 : 0 }
   ')"
 assert_eq "config does not leak policy secret" 0 \
   "$(printf '%s\n' "$_task9_config_output" | grep -c 'credential-secret-must-not-leak')"

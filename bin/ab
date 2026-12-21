@@ -7,7 +7,7 @@
 # container so the inner Docker daemon (rootful, in-container) cannot reach the host —
 # nested Docker with no --privileged and no host docker socket.
 #
-#   ab start [--no-git] [--grant-gh] [--grant-all-of-dot-ssh] [--apply]
+#   ab start [--no-git] [--grant-gh] [--grant-all-of-dot-ssh] [--grant-sound] [--apply]
 #                            create + start the container for the current project
 #   ab stop                  stop it (kept on disk; /tmp build state preserved)
 #   ab destroy               stop + remove it (destroyed; /tmp build state lost)
@@ -22,8 +22,8 @@
 #   ab bash                  docker exec bash
 #   ab exec <cmd...>         docker exec an arbitrary command (as agentbox)
 #   ab --help                print this command summary
-#   ab build   [--no-git] [--no-cache] [--grant-gh] [--grant-all-of-dot-ssh]
-#   ab rebuild [--no-git] [--no-cache] [--grant-gh] [--grant-all-of-dot-ssh]  (synonym for build)
+#   ab build   [--no-git] [--no-cache] [--grant-gh] [--grant-all-of-dot-ssh] [--grant-sound]
+#   ab rebuild [--no-git] [--no-cache] [--grant-gh] [--grant-all-of-dot-ssh] [--grant-sound]  (synonym for build)
 #                            build or rebuild the image and recreate the running container (--no-cache
 #                            busts Docker's build cache too — needed to actually pick up a newer
 #                            claude/codex release, since CLAUDE_CHANNEL=latest/CODEX_RELEASE=latest
@@ -58,11 +58,14 @@ policy_fail() {
 # Host credential mounts are per-invocation grants, deliberately disabled by default.
 grant_gh=0
 grant_all_of_dot_ssh=0
+grant_sound=0
 grant_labels=()
 policy_labels=()
 policy_git_enabled=""
 policy_grant_gh=""
 policy_grant_all_of_dot_ssh=""
+policy_grant_sound=""
+policy_grant_sound_source="default"
 policy_updates_check=""
 policy_git_source="default"
 policy_grant_gh_source="default"
@@ -72,6 +75,7 @@ policy_recorded_status="none"
 policy_recorded_git_enabled=""
 policy_recorded_grant_gh=""
 policy_recorded_grant_all_of_dot_ssh=""
+policy_recorded_grant_sound=""
 policy_recorded_digest=""
 policy_recorded_detail=""
 policy_recorded_classification="absent"
@@ -98,6 +102,7 @@ policy_needs_recreate=0
 policy_cli_git_enabled=""
 policy_cli_grant_gh=""
 policy_cli_grant_all_of_dot_ssh=""
+policy_cli_grant_sound=""
 policy_apply=0
 policy_command_args=()
 policy_explicit_exec_command=0
@@ -216,6 +221,7 @@ policy_input_reset() {
     [cli_git_enabled]=unset
     [cli_grant_gh]=unset
     [cli_grant_ssh]=unset
+    [cli_grant_sound]=unset
     [env_git_enabled]=unset
     [env_grant_gh]=unset
     [env_grant_ssh]=unset
@@ -227,6 +233,7 @@ policy_input_reset
 policy_input_record() {
   local field
   for field in cli_git_enabled cli_grant_gh cli_grant_ssh \
+               cli_grant_sound \
                env_git_enabled env_grant_gh env_grant_ssh; do
     printf '%s=%s\n' "$field" "${policy_input[$field]}"
   done
@@ -276,6 +283,7 @@ policy_input_apply_cli() {
   policy_cli_git_enabled=""
   policy_cli_grant_gh=""
   policy_cli_grant_all_of_dot_ssh=""
+  policy_cli_grant_sound=""
   case "${policy_input[cli_git_enabled]}" in
     true) policy_cli_git_enabled=1 ;;
     false) policy_cli_git_enabled=0 ;;
@@ -288,6 +296,10 @@ policy_input_apply_cli() {
     true) policy_cli_grant_all_of_dot_ssh=1 ;;
     false) policy_cli_grant_all_of_dot_ssh=0 ;;
   esac
+  case "${policy_input[cli_grant_sound]}" in
+    true) policy_cli_grant_sound=1 ;;
+    false) policy_cli_grant_sound=0 ;;
+  esac
 }
 
 policy_input_set_cli() {
@@ -295,6 +307,7 @@ policy_input_set_cli() {
     --no-git) policy_input[cli_git_enabled]=false; policy_cli_git_enabled=0 ;;
     --grant-gh) policy_input[cli_grant_gh]=true; policy_cli_grant_gh=1 ;;
     --grant-all-of-dot-ssh) policy_input[cli_grant_ssh]=true; policy_cli_grant_all_of_dot_ssh=1 ;;
+    --grant-sound) policy_input[cli_grant_sound]=true; policy_cli_grant_sound=1 ;;
     *) return 1 ;;
   esac
 }
@@ -1426,6 +1439,7 @@ policy_resolved_reset() {
   policy_recorded_classification=absent
   policy_recorded_lifecycle_state=absent
   policy_recorded_mount_consistency=unknown
+  policy_recorded_grant_sound=""
 }
 
 policy_resolved_source_value() {
@@ -1443,17 +1457,20 @@ policy_resolved_update() {
   policy_resolved_effective[git_enabled]="$(policy_bool_text "$policy_git_enabled")"
   policy_resolved_effective[github_grant]="$(policy_bool_text "$policy_grant_gh")"
   policy_resolved_effective[ssh_grant_all]="$(policy_bool_text "$policy_grant_all_of_dot_ssh")"
+  policy_resolved_effective[sound_grant]="$(policy_bool_text "$policy_grant_sound")"
   policy_resolved_effective[updates_check]="$(policy_bool_text "$policy_updates_check")"
   policy_resolved_effective[digest]="sha256:$(policy_digest_for "$policy_git_enabled" "$policy_grant_gh" "$policy_grant_all_of_dot_ssh")"
   policy_resolved_source[git_enabled]="$(policy_resolved_source_value "$policy_git_source")"
   policy_resolved_source[github_grant]="$(policy_resolved_source_value "$policy_grant_gh_source")"
   policy_resolved_source[ssh_grant_all]="$(policy_resolved_source_value "$policy_grant_all_of_dot_ssh_source")"
+  policy_resolved_source[sound_grant]="$policy_grant_sound_source"
   policy_resolved_source[updates_check]="$(policy_resolved_source_value "$policy_updates_source")"
   policy_resolved_labels[org.agentbox.policy.version]=1
   policy_resolved_labels[org.agentbox.policy.git_enabled]="${policy_resolved_effective[git_enabled]}"
   policy_resolved_labels[org.agentbox.policy.github_grant]="${policy_resolved_effective[github_grant]}"
   policy_resolved_labels[org.agentbox.policy.ssh_grant_all]="${policy_resolved_effective[ssh_grant_all]}"
   policy_resolved_labels[org.agentbox.policy.digest]="${policy_resolved_effective[digest]}"
+  policy_resolved_labels[agentbox.grant-sound]="${policy_resolved_effective[sound_grant]}"
 }
 
 # Emit one stable, flat representation of the resolved-policy record. Dotted keys make the five
@@ -1463,6 +1480,7 @@ policy_resolved_record() {
   printf 'effective.git_enabled=%s\n' "${policy_resolved_effective[git_enabled]}"
   printf 'effective.github_grant=%s\n' "${policy_resolved_effective[github_grant]}"
   printf 'effective.ssh_grant_all=%s\n' "${policy_resolved_effective[ssh_grant_all]}"
+  printf 'effective.sound_grant=%s\n' "${policy_resolved_effective[sound_grant]}"
   printf 'effective.updates_check=%s\n' "${policy_resolved_effective[updates_check]}"
   printf 'effective.digest=%s\n' "${policy_resolved_effective[digest]}"
   for tier in "${policy_tier_names[@]}"; do
@@ -1476,15 +1494,18 @@ policy_resolved_record() {
   printf 'source.git_enabled=%s\n' "${policy_resolved_source[git_enabled]}"
   printf 'source.github_grant=%s\n' "${policy_resolved_source[github_grant]}"
   printf 'source.ssh_grant_all=%s\n' "${policy_resolved_source[ssh_grant_all]}"
+  printf 'source.sound_grant=%s\n' "${policy_resolved_source[sound_grant]}"
   printf 'source.updates_check=%s\n' "${policy_resolved_source[updates_check]}"
   printf 'label_values.org.agentbox.policy.version=%s\n' "${policy_resolved_labels[org.agentbox.policy.version]}"
   printf 'label_values.org.agentbox.policy.git_enabled=%s\n' "${policy_resolved_labels[org.agentbox.policy.git_enabled]}"
   printf 'label_values.org.agentbox.policy.github_grant=%s\n' "${policy_resolved_labels[org.agentbox.policy.github_grant]}"
   printf 'label_values.org.agentbox.policy.ssh_grant_all=%s\n' "${policy_resolved_labels[org.agentbox.policy.ssh_grant_all]}"
+  printf 'label_values.agentbox.grant-sound=%s\n' "${policy_resolved_labels[agentbox.grant-sound]}"
   printf 'label_values.org.agentbox.policy.digest=%s\n' "${policy_resolved_labels[org.agentbox.policy.digest]}"
   printf 'recorded_state.classification=%s\n' "$policy_recorded_classification"
   printf 'recorded_state.lifecycle_state=%s\n' "$policy_recorded_lifecycle_state"
   printf 'recorded_state.mount_consistency=%s\n' "$policy_recorded_mount_consistency"
+  printf 'recorded_state.sound_grant=%s\n' "${policy_recorded_grant_sound:-none}"
 }
 
 # Parse the intentionally small, strict TOML policy schema. This accepts TOML table headers,
@@ -1616,6 +1637,12 @@ policy_load_host() {
   [ -n "$policy_cli_git_enabled" ] && policy_git_enabled="$policy_cli_git_enabled" && policy_git_source=cli
   [ -n "$policy_cli_grant_gh" ] && policy_grant_gh="$policy_cli_grant_gh" && policy_grant_gh_source=cli
   [ -n "$policy_cli_grant_all_of_dot_ssh" ] && policy_grant_all_of_dot_ssh="$policy_cli_grant_all_of_dot_ssh" && policy_grant_all_of_dot_ssh_source=cli
+  policy_grant_sound=0
+  policy_grant_sound_source=default
+  if [ -n "$policy_cli_grant_sound" ]; then
+    policy_grant_sound="$policy_cli_grant_sound"
+    policy_grant_sound_source=cli
+  fi
   policy_resolved_update
   return 0
 }
@@ -1752,9 +1779,11 @@ jj_config_env_arg() {
   printf 'JJ_CONFIG=%s' "$joined"
 }
 
-# Sysbox provides the confinement — the outer container needs NO capabilities, no
-# seccomp relaxation, no devices. The run flags are the `sysbox-runc` runtime (registered
-# on the host) and `--init`. `--init` inserts docker's bundled init (tini) as PID 1 so the
+# Sysbox provides the confinement — the outer container needs NO capabilities or
+# seccomp relaxation. Sound is passed through (as the host sound server socket) only when explicitly
+# granted with `--grant-sound`.
+# The run flags are the `sysbox-runc` runtime (registered on the host) and `--init`.
+# `--init` inserts docker's bundled init (tini) as PID 1 so the
 # entrypoint's backgrounded children — the per-port socat forwarders and the setup.sh
 # subshell — get reaped instead of accumulating as zombies under the `tail -f /dev/null`
 # that otherwise holds the foreground. The inner dockerd runs rootful-in-container, isolated
@@ -1764,6 +1793,23 @@ run_args=(
   --init                     # tini as PID 1 reaps the entrypoint's backgrounded children
   --hostname "$(hostname)"   # in-container hostname matches the real host
   -w /workspace
+)
+
+# Sound reaches the container as the host's PipeWire-Pulse (or PulseAudio) server socket, never
+# as raw /dev/snd nodes. The container runs in a Sysbox user namespace whose gids do not include
+# the host `audio` group, so the device nodes appear as nobody:nogroup and cannot be opened even
+# with --group-add. The server's directory is bind-mounted through Sysbox's ID-mapped mounts and
+# talks to the host sound server, which SoX uses directly (AUDIODRIVER=pulseaudio) and ALSA
+# clients reach through /etc/asound.conf in the image. The directory, not the socket file, is
+# mounted so a server restart that recreates the socket stays visible; the host's own PULSE_SERVER
+# is deliberately ignored. These arguments are added only when the grant is on.
+sound_server_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pulse"
+sound_socket_source="$sound_server_dir/native"
+sound_server_mount=/run/pulse-host
+sound_run_args=(
+  --env "PULSE_SERVER=unix:$sound_server_mount/native"
+  --env AUDIODRIVER=pulseaudio
+  --mount "type=bind,src=$sound_server_dir,dst=$sound_server_mount"
 )
 
 # Optional per-host customization dir (~/.config/agentbox). Absent → no-op (other machines are
@@ -2449,6 +2495,7 @@ protected_mount_destinations=(
   /home/agentbox/.jjconfig.toml
   /home/agentbox/.config/jj-host-config.toml
   /home/agentbox/.config/jj-host-conf.d
+  /run/pulse-host
 )
 
 # Normalize a container destination lexically without touching the host filesystem. A leading
@@ -2871,6 +2918,7 @@ prepare_host_state() {
   mkdir -p "$HOME/.claude" "$HOME/.codex"
   grant_gh="$policy_grant_gh"
   grant_all_of_dot_ssh="$policy_grant_all_of_dot_ssh"
+  grant_sound="$policy_grant_sound"
   mount_spec_build
   policy_labels=(
     --label "org.agentbox.policy.version=1"
@@ -2882,6 +2930,7 @@ prepare_host_state() {
   grant_labels=(
     --label "agentbox.grant-gh=$grant_gh"
     --label "agentbox.grant-all-of-dot-ssh=$grant_all_of_dot_ssh"
+    --label "agentbox.grant-sound=$grant_sound"
     "${policy_labels[@]}"
   )
   if [ "$grant_gh" = 1 ]; then
@@ -3026,6 +3075,37 @@ policy_container_snapshot() {
   policy_container_snapshot_ready=1
 }
 
+# The sound label records intent, while the container's mounts are the effective grant. Compare
+# both from the same inspect snapshot so a label cannot hide a stale sound-server mount. The
+# expected source is computed from the host environment rather than from whether the socket
+# exists now, so a recorded grant stays valid while the host's sound server is stopped.
+policy_inspect_recorded_sound_socket() {
+  local grant="$1" actual_source
+  local -a contradictions=()
+  local mounted=0
+  if [ -n "${policy_container_snapshot_mount_sources[$sound_server_mount]+x}" ]; then
+    mounted=1
+    actual_source="${policy_container_snapshot_mount_sources[$sound_server_mount]}"
+  fi
+
+  if [ "$grant" = 1 ]; then
+    if [ "$mounted" = 0 ]; then
+      contradictions+=("sound grant is true but $sound_server_mount is not mounted")
+    elif [ "$actual_source" != "$sound_server_dir" ]; then
+      contradictions+=("sound server directory is mounted from $actual_source, expected $sound_server_dir")
+    fi
+  elif [ "$mounted" = 1 ]; then
+    contradictions+=("sound grant is false but $actual_source is mounted at $sound_server_mount")
+  fi
+
+  if [ "${#contradictions[@]}" -gt 0 ]; then
+    policy_recorded_status=stale
+    policy_recorded_classification=stale
+    policy_recorded_detail="${policy_recorded_detail}; sound socket contradiction: ${contradictions[*]}"
+  fi
+  return 0
+}
+
 # Inspect policy-owned mount destinations for a complete versioned label record. The label values
 # describe the intended container, but Docker mounts are the effective state; a valid digest must
 # not make contradictory mounts look safe. This is read-only and deliberately uses only the
@@ -3132,6 +3212,7 @@ policy_inspect_recorded_from_snapshot() {
   policy_recorded_git_enabled=""
   policy_recorded_grant_gh=""
   policy_recorded_grant_all_of_dot_ssh=""
+  policy_recorded_grant_sound=""
   policy_recorded_digest=""
   policy_recorded_detail=""
   case "$policy_recorded_mount_consistency" in
@@ -3144,7 +3225,7 @@ policy_inspect_recorded_from_snapshot() {
     policy_recorded_lifecycle_state=stopped
   fi
 
-  local version git gh ssh digest old_gh old_ssh expected source blocker_source namespace_line namespace_key namespace_labels
+  local version git gh ssh digest old_gh old_ssh old_sound expected source blocker_source namespace_line namespace_key namespace_labels
   version="$(policy_snapshot_label org.agentbox.policy.version)"
   git="$(policy_snapshot_label org.agentbox.policy.git_enabled)"
   gh="$(policy_snapshot_label org.agentbox.policy.github_grant)"
@@ -3197,8 +3278,10 @@ policy_inspect_recorded_from_snapshot() {
     fi
     old_gh="$(policy_snapshot_label agentbox.grant-gh)"
     old_ssh="$(policy_snapshot_label agentbox.grant-all-of-dot-ssh)"
+    old_sound="$(policy_snapshot_label agentbox.grant-sound)"
     case "$old_gh" in ''|0) policy_recorded_grant_gh=0 ;; 1) policy_recorded_grant_gh=1 ;; *) policy_recorded_status=invalid; policy_recorded_classification=invalid; policy_recorded_detail="old agentbox.grant-gh label is malformed: $old_gh" ;; esac
     case "$old_ssh" in ''|0) policy_recorded_grant_all_of_dot_ssh=0 ;; 1) policy_recorded_grant_all_of_dot_ssh=1 ;; *) policy_recorded_status=invalid; policy_recorded_classification=invalid; policy_recorded_detail="old agentbox.grant-all-of-dot-ssh label is malformed: $old_ssh" ;; esac
+    case "$old_sound" in ''|0) policy_recorded_grant_sound=0 ;; 1) policy_recorded_grant_sound=1 ;; *) policy_recorded_status=invalid; policy_recorded_classification=invalid; policy_recorded_detail="old agentbox.grant-sound label is malformed: $old_sound" ;; esac
     if [ -z "$old_gh" ] && policy_snapshot_has_mount_destination /home/agentbox/.config/gh; then
       policy_recorded_status=invalid
       policy_recorded_classification=invalid
@@ -3241,6 +3324,7 @@ policy_inspect_recorded_from_snapshot() {
     else
       policy_recorded_mount_consistency=matching
     fi
+    policy_inspect_recorded_sound_socket "$policy_recorded_grant_sound"
     policy_resolved_update 2>/dev/null || true
     return 0
   fi
@@ -3263,11 +3347,26 @@ policy_inspect_recorded_from_snapshot() {
   policy_recorded_git_enabled="$(policy_bool01 "$git")"
   policy_recorded_grant_gh="$(policy_bool01 "$gh")"
   policy_recorded_grant_all_of_dot_ssh="$(policy_bool01 "$ssh")"
+  # Sound passthrough was added as a separate opt-in grant; older version-1 containers lack
+  # the label and therefore recorded no sound devices.
+  old_sound="$(policy_snapshot_label agentbox.grant-sound)"
+  case "$old_sound" in
+    ''|0) policy_recorded_grant_sound=0 ;;
+    1) policy_recorded_grant_sound=1 ;;
+    *)
+      policy_recorded_status=invalid
+      policy_recorded_classification=invalid
+      policy_recorded_detail="agentbox.grant-sound label is malformed: $old_sound"
+      policy_resolved_update 2>/dev/null || true
+      return 0
+      ;;
+  esac
   policy_recorded_digest="$digest"
   policy_inspect_versioned_mounts \
     "$policy_recorded_git_enabled" \
     "$policy_recorded_grant_gh" \
     "$policy_recorded_grant_all_of_dot_ssh"
+  policy_inspect_recorded_sound_socket "$policy_recorded_grant_sound"
   if [ "$policy_recorded_status" = stale ]; then
     policy_resolved_update 2>/dev/null || true
     return 0
@@ -3374,6 +3473,7 @@ policy_decision_policy_matches_recorded() {
   [ "$policy_recorded_git_enabled" = "$policy_git_enabled" ] || return 1
   [ "$policy_recorded_grant_gh" = "$policy_grant_gh" ] || return 1
   [ "$policy_recorded_grant_all_of_dot_ssh" = "$policy_grant_all_of_dot_ssh" ] || return 1
+  [ "${policy_recorded_grant_sound:-0}" = "${policy_grant_sound:-0}" ] || return 1
   if [ "$policy_recorded_status" = valid ]; then
     [ "$policy_recorded_digest" = "sha256:$(policy_digest_for "$policy_git_enabled" "$policy_grant_gh" "$policy_grant_all_of_dot_ssh")" ] || return 1
   fi
@@ -3598,6 +3698,40 @@ policy_decision_require() {
   return 0
 }
 
+# Seam for tests: bash cannot create a Unix socket to stand in for the host's sound server.
+sound_socket_present() { [ -S "$sound_socket_source" ]; }
+
+# `--grant-sound` mounts the host's PipeWire-Pulse/PulseAudio directory into the container. Docker
+# refuses to create or start a container whose bind source is missing, and says so obscurely, so
+# check first. By default only a grant given on this command line is checked, so a recorded grant
+# does not block commands that never create or start the container; callers about to do so pass
+# `any`. A missing socket on an explicit grant says to start the sound server; on a recorded one
+# it also says how to revoke the grant.
+require_sound_socket_for_grant() {
+  [ "$policy_grant_sound" = 1 ] || return 0
+  [ "${1:-}" = any ] || [ "$policy_grant_sound_source" = cli ] || return 0
+  case "$sound_server_dir" in
+    *,*)
+      cat >&2 <<EOF
+agentbox: --grant-sound cannot be used: the sound server path contains a comma, which docker's
+agentbox: --mount option cannot express: $sound_server_dir
+EOF
+      return 1 ;;
+  esac
+  sound_socket_present && return 0
+  cat >&2 <<EOF
+agentbox: --grant-sound cannot be used on this host: no PipeWire/PulseAudio socket at
+agentbox: $sound_socket_source
+agentbox: The grant gives the container access to the host's sound server, so a PipeWire (with
+agentbox: pipewire-pulse) session must be running for this user. Check \`pactl info\` and that
+agentbox: XDG_RUNTIME_DIR is set, or run without --grant-sound.
+EOF
+  if [ "$policy_grant_sound_source" != cli ]; then
+    echo "agentbox: This container recorded the sound grant. Run \`ab rebuild\` without --grant-sound to revoke it." >&2
+  fi
+  return 1
+}
+
 policy_preflight() {
   local mode="$1"
   policy_load_host || return 1
@@ -3617,6 +3751,7 @@ policy_preflight() {
         policy_recorded_git_enabled=1
         policy_recorded_grant_gh=0
         policy_recorded_grant_all_of_dot_ssh=0
+        policy_recorded_grant_sound=0
       fi
       ;;
   esac
@@ -3648,6 +3783,22 @@ policy_preflight() {
       policy_grant_all_of_dot_ssh_source=rebuild-default
     fi
   fi
+  if [ "$policy_cli_grant_sound" = 1 ]; then
+    policy_grant_sound=1
+    policy_grant_sound_source=cli
+  elif [ "$policy_recorded_status" = valid ] || [ "$policy_recorded_status" = legacy ] || [ "$policy_recorded_status" = stale ]; then
+    if [ "$mode" = rebuild ]; then
+      policy_grant_sound=0
+      policy_grant_sound_source=rebuild-default
+    else
+      policy_grant_sound="$policy_recorded_grant_sound"
+      policy_grant_sound_source=recorded
+    fi
+  else
+    policy_grant_sound=0
+    policy_grant_sound_source=default
+  fi
+  [ "$mode" = config ] || require_sound_socket_for_grant || return 1
   # Persisted-state adoption and command-family omissions above are part of the resolved policy.
   # Refresh the one handoff record after those compatibility rules, before any consumer can use it.
   policy_resolved_update
@@ -3972,12 +4123,14 @@ parse_runtime_options() {
   policy_apply=0
   grant_gh=0
   grant_all_of_dot_ssh=0
+  grant_sound=0
   while [ "$#" -gt 0 ]; do
     arg="$1"
     case "$arg" in
       --no-git) policy_input_set_cli "$arg" ;;
       --grant-gh) policy_input_set_cli "$arg"; grant_gh=1 ;;
       --grant-all-of-dot-ssh) policy_input_set_cli "$arg"; grant_all_of_dot_ssh=1 ;;
+      --grant-sound) policy_input_set_cli "$arg"; grant_sound=1 ;;
       --apply)
         if [ "$mode" != start ]; then
           echo "agentbox: $mode: --apply is only valid with start" >&2
@@ -4009,7 +4162,7 @@ parse_exec_options() {
   while [ "$#" -gt 0 ]; do
     arg="$1"
     case "$arg" in
-      --no-git|--grant-gh|--grant-all-of-dot-ssh)
+      --no-git|--grant-gh|--grant-all-of-dot-ssh|--grant-sound)
         policy_input_set_cli "$arg"
         shift
         ;;
@@ -4039,7 +4192,7 @@ parse_convenience_options() {
   while [ "$#" -gt 0 ]; do
     arg="$1"
     case "$arg" in
-      --no-git|--grant-gh|--grant-all-of-dot-ssh)
+      --no-git|--grant-gh|--grant-all-of-dot-ssh|--grant-sound)
         policy_input_set_cli "$arg"
         shift
         ;;
@@ -4068,6 +4221,9 @@ cmd_start() {
   warn_legacy_files
   local running=0 tag old_id
   local -a operation_run_args=("${run_args[@]}")
+  if [ "$policy_grant_sound" = 1 ]; then
+    operation_run_args+=("${sound_run_args[@]}")
+  fi
   if is_running; then
     running=1
     if [ "$policy_needs_recreate" = 1 ]; then
@@ -4113,6 +4269,11 @@ cmd_start() {
     if ! mount_spec_build; then
       operation_record_failure removal-failed "policy mount assembly failed" || exit 1
     fi
+    # A stopped container that recorded the sound grant bind-mounts the host sound server's
+    # directory, and Docker will not start it while that source is missing.
+    if ! require_sound_socket_for_grant any; then
+      operation_record_failure removal-failed "recorded sound grant but no host sound server socket" || exit 1
+    fi
     echo "agentbox: starting $cname ..." >&2
     operation_phase=creation
     operation_record_update creation in-progress "" || exit 1
@@ -4135,6 +4296,12 @@ cmd_start() {
     fi
     if ! require_no_nested_mounts; then
       operation_record_failure "$(operation_failure_status_before_removal)" "nested mount blocks ID-mapped bind mount" || true
+      exit 1
+    fi
+    # Re-creating from a recorded grant needs the host sound server's directory too; Docker's own
+    # error for a missing bind source is obscure.
+    if ! require_sound_socket_for_grant any; then
+      operation_record_failure "$(operation_failure_status_before_removal)" "recorded sound grant but no host sound server socket" || true
       exit 1
     fi
     operation_mount_guard
@@ -4213,9 +4380,12 @@ cmd_config() {
   local config_git_enabled="$policy_git_enabled"
   local config_grant_gh="$policy_grant_gh"
   local config_grant_all_of_dot_ssh="$policy_grant_all_of_dot_ssh"
+  local config_grant_sound="$policy_grant_sound"
   local config_git_source="$policy_git_source"
   local config_grant_gh_source="$policy_grant_gh_source"
   local config_grant_all_of_dot_ssh_source="$policy_grant_all_of_dot_ssh_source"
+  local config_grant_sound_source="$policy_grant_sound_source"
+  local config_sound_delta=0
   local policy_file
   local report_label_width=22
   # `ab start` preserves a container's recorded policy when the host supplied no explicit value.
@@ -4225,6 +4395,7 @@ cmd_config() {
     if [ "$policy_git_source" = default ]; then config_git_enabled="$policy_recorded_git_enabled"; config_git_source=recorded; fi
     if [ "$policy_grant_gh_source" = default ]; then config_grant_gh="$policy_recorded_grant_gh"; config_grant_gh_source=recorded; fi
     if [ "$policy_grant_all_of_dot_ssh_source" = default ]; then config_grant_all_of_dot_ssh="$policy_recorded_grant_all_of_dot_ssh"; config_grant_all_of_dot_ssh_source=recorded; fi
+    if [ "$policy_grant_sound_source" = default ]; then config_grant_sound="$policy_recorded_grant_sound"; config_grant_sound_source=recorded; fi
   fi
   echo "agentbox $AB_VERSION"
   local root_note=""
@@ -4251,6 +4422,7 @@ cmd_config() {
   printf '  %-*s %s (source: %s)\n' "$report_label_width" "git.enabled" "$([ "$config_git_enabled" = 1 ] && echo true || echo false)" "$config_git_source"
   printf '  %-*s %s (source: %s)\n' "$report_label_width" "github.grant" "$([ "$config_grant_gh" = 1 ] && echo true || echo false)" "$config_grant_gh_source"
   printf '  %-*s %s (source: %s)\n' "$report_label_width" "ssh.grant_all" "$([ "$config_grant_all_of_dot_ssh" = 1 ] && echo true || echo false)" "$config_grant_all_of_dot_ssh_source"
+  printf '  %-*s %s (source: %s)\n' "$report_label_width" "sound.grant" "$([ "$config_grant_sound" = 1 ] && echo true || echo false)" "$config_grant_sound_source"
   printf '  %-*s %s (source: %s)\n' "$report_label_width" "updates.check" "$([ "$policy_updates_check" = 1 ] && echo true || echo false)" "$policy_updates_source"
   printf '  %-*s %s%s\n' "$report_label_width" "recorded container:" "$policy_recorded_status" \
     "${policy_recorded_detail:+ — $policy_recorded_detail}"
@@ -4263,10 +4435,11 @@ cmd_config() {
     "$operation_state_update_allowed" "$operation_state_diagnostic_allowed" \
     "$operation_state_cleanup_allowed"
   if [ "$policy_recorded_status" = valid ] || [ "$policy_recorded_status" = stale ] || [ "$policy_recorded_status" = legacy ]; then
-    printf '  %-*s git=%s github=%s ssh=%s digest=%s\n' "$report_label_width" "recorded values:" \
+    printf '  %-*s git=%s github=%s ssh=%s sound=%s digest=%s\n' "$report_label_width" "recorded values:" \
     "$([ "$policy_recorded_git_enabled" = 1 ] && echo true || echo false)" \
     "$([ "$policy_recorded_grant_gh" = 1 ] && echo true || echo false)" \
-    "$([ "$policy_recorded_grant_all_of_dot_ssh" = 1 ] && echo true || echo false)" "${policy_recorded_digest:-none}"
+    "$([ "$policy_recorded_grant_all_of_dot_ssh" = 1 ] && echo true || echo false)" \
+    "$([ "$policy_recorded_grant_sound" = 1 ] && echo true || echo false)" "${policy_recorded_digest:-none}"
     if [ "$config_git_enabled" != "$policy_recorded_git_enabled" ]; then
       printf '  delta: git.enabled effective=%s recorded=%s\n' "$([ "$config_git_enabled" = 1 ] && echo true || echo false)" "$([ "$policy_recorded_git_enabled" = 1 ] && echo true || echo false)"
     fi
@@ -4276,12 +4449,16 @@ cmd_config() {
     if [ "$config_grant_all_of_dot_ssh" != "$policy_recorded_grant_all_of_dot_ssh" ]; then
       printf '  delta: ssh.grant_all effective=%s recorded=%s\n' "$([ "$config_grant_all_of_dot_ssh" = 1 ] && echo true || echo false)" "$([ "$policy_recorded_grant_all_of_dot_ssh" = 1 ] && echo true || echo false)"
     fi
+    if [ "$config_grant_sound" != "$policy_recorded_grant_sound" ]; then
+      config_sound_delta=1
+      printf '  delta: sound.grant effective=%s recorded=%s\n' "$([ "$config_grant_sound" = 1 ] && echo true || echo false)" "$([ "$policy_recorded_grant_sound" = 1 ] && echo true || echo false)"
+    fi
     config_digest="sha256:$(policy_digest_for "$config_git_enabled" "$config_grant_gh" "$config_grant_all_of_dot_ssh")"
     if [ "$policy_recorded_status" != legacy ] && [ "$config_digest" != "$policy_recorded_digest" ]; then
       printf '  delta: policy.digest effective=%s recorded=%s\n' "$config_digest" "$policy_recorded_digest"
     elif [ "$policy_recorded_status" = legacy ]; then
       echo "  delta: policy.digest effective=$config_digest recorded=none (legacy; recreation will add it)"
-    else
+    elif [ "$config_sound_delta" = 0 ]; then
       echo "  delta: none"
     fi
   elif [ "$policy_recorded_status" = invalid ]; then
@@ -4745,6 +4922,9 @@ main() {
     operation_record_update creation in-progress "" || exit 1
     operation_mount_guard
     local -a operation_run_args=("${run_args[@]}" --env "AGENTBOX_OPERATION_ID=$operation_id")
+    if [ "$policy_grant_sound" = 1 ]; then
+      operation_run_args+=("${sound_run_args[@]}")
+    fi
     if ! docker run -d --name "$cname" "${operation_run_args[@]}" "${grant_labels[@]}" "${mounts[@]}" "$tag" >/dev/null; then
       operation_record_failure absent-after-failure "docker run failed; the named container is absent" || exit 1
     fi

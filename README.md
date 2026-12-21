@@ -26,10 +26,12 @@ This container is a security boundary, so nested Docker runs under **Sysbox**
 rather than privileged DinD:
 
 - **No `--privileged`.** The outer container carries **zero** capabilities —
-  Sysbox needs no caps, no seccomp relaxation, no devices. The run flags are
-  just `--runtime=sysbox-runc` and `--init` (the latter inserts docker's bundled
+  Sysbox needs no caps, no seccomp relaxation and no devices. Sound is the one
+  opt-in exception, and it is a socket, not a device: see
+  [Microphone and audio](#microphone-and-audio). The other run flags are
+  `--runtime=sysbox-runc` and `--init` (the latter inserts docker's bundled
   `tini` as PID 1 purely to reap the entrypoint's backgrounded children — it
-  grants **no** capability, so the confinement is unchanged).
+  grants **no** capability).
 - The inner `dockerd` runs as **root inside the container**, but Sysbox confines
   it (container-root ≠ host-root), so a breakout — or the nested containers
   themselves — never reaches the host.
@@ -126,14 +128,14 @@ ab codex resume      # likewise for codex
 Each project directory gets its own container. Lifecycle:
 
 ```bash
-ab start [--no-git] [--grant-gh] [--grant-all-of-dot-ssh] [--apply] # create + start for this project
+ab start [--no-git] [--grant-gh] [--grant-all-of-dot-ssh] [--grant-sound] [--apply] # create + start for this project
 ab stop                                                       # stop (kept on disk; /tmp build state preserved)
 ab destroy                                                    # stop + remove container + its inner-docker/jj volumes (/tmp state lost)
 ab status                                                     # is it running?
 ab config                                                     # which per-machine/per-project config files are in effect
 ab logs                                                       # tail container / inner-dockerd logs
-ab build   [--no-git] [--no-cache] [--grant-gh] [--grant-all-of-dot-ssh] # rebuild and recreate
-ab rebuild [--no-git] [--no-cache] [--grant-gh] [--grant-all-of-dot-ssh] # synonym for build
+ab build   [--no-git] [--no-cache] [--grant-gh] [--grant-all-of-dot-ssh] [--grant-sound] # rebuild and recreate
+ab rebuild [--no-git] [--no-cache] [--grant-gh] [--grant-all-of-dot-ssh] [--grant-sound] # synonym for build
 ab --help                                                     # print the command summary
 ab --version                                                  # print the version
 ```
@@ -199,15 +201,57 @@ diagnostic and named Docker/jj volumes. Read `ab status`, `ab logs`, or
 state; `ab exec` is diagnostic-only when the report says so.
 
 Safety boundaries are deliberate: credentials are mounted only by explicit
-GitHub/SSH grants or custom mount entries, policy files contain no credentials
-and are read-only, failed operations retain diagnostics and named volumes, and
-only `ab destroy` removes those volumes. No-Git leaves the workspace, `.git`,
-and jj state available while masking the `git` executable and omitting Git
-configuration mounts.
+GitHub/SSH grants or custom mount entries, and the host sound server is exposed
+only with the explicit `--grant-sound` grant. Policy files contain no
+credentials and are read-only, failed operations retain diagnostics and named
+volumes, and only `ab destroy` removes those volumes. No-Git leaves the
+workspace, `.git`, and jj state available while masking the `git` executable and
+omitting Git configuration mounts.
 
 `ab start` and `rebuild` verify `sysbox-runc` is registered on the host and exit
 with install guidance if it isn't. The image rebuilds automatically when the
 build context changes.
+
+### Microphone and audio
+
+Sound access is off by default. `ab start --grant-sound` gives the container
+access to the host's sound server so programs running as `agentbox` can record
+and play audio, for example Claude Code's voice mode.
+
+It works by bind-mounting the host's `$XDG_RUNTIME_DIR/pulse` directory (the
+PipeWire `pipewire-pulse` socket) at `/run/pulse-host`, and setting
+`PULSE_SERVER` and `AUDIODRIVER=pulseaudio` in the container. SoX (`rec`) then
+uses the Pulse driver directly, and ALSA programs reach the same server through
+`/etc/asound.conf` in the image. The directory is mounted rather than the socket
+file so that a restart of the sound server, which recreates the socket, stays
+visible to a running container.
+
+Raw `/dev/snd` devices are deliberately not passed through. The container runs
+in a Sysbox user namespace whose group IDs do not include the host `audio`
+group, so the device nodes show up as `nobody:nogroup` and cannot be opened even
+with `--group-add`.
+
+Limits to know about:
+
+- Only PipeWire with `pipewire-pulse` is verified. Plain PulseAudio will
+  probably not work, because under Sysbox it sees a different peer user ID and
+  asks for an authentication cookie that is not mounted.
+- The host's own `PULSE_SERVER` setting is ignored, so a server on a TCP port or
+  a non-default path is not supported.
+- The grant exposes the whole sound server, not one device: every input
+  (including any Bluetooth headset) and output that it offers. Treat it as
+  microphone access.
+- The image gains a few audio packages (`sox` and the ALSA libraries and
+  plugins).
+
+An explicit `--grant-sound` fails with an explanation if the host has no Pulse
+socket, for example when no PipeWire session is running for the user. For a
+running container, apply the grant with `ab start --grant-sound --apply`, or
+recreate it with `ab rebuild --grant-sound`. The choice is recorded on the
+container and preserved by later starts, but starting or recreating such a
+container needs the host's sound server running: Docker will not start it while
+the mounted directory is missing, so `ab start` stops with a message first. Run
+`ab rebuild` without `--grant-sound` to revoke the grant.
 
 ### Updating bundled tools
 
@@ -271,6 +315,8 @@ individual entries in `~/.config/agentbox/mounts` for finer-grained access.
   resolve)
 - `/etc/localtime` → `/etc/localtime` (ro, if present on the host); the host
   timezone is also passed as `TZ` so runtimes such as Node.js report local time
+- `$XDG_RUNTIME_DIR/pulse` → `/run/pulse-host` (the host sound server socket;
+  only with `--grant-sound`)
 - `~/.ssh` → `/home/agentbox/.ssh` (ro; only with `--grant-all-of-dot-ssh`)
 - anything listed in `~/.config/agentbox/mounts` (ro unless the line ends `rw`;
   see
@@ -346,9 +392,11 @@ least-specific to most-specific, with an explicitly specified value—including
 ```
 
 Supported fields are `git.enabled`, `github.grant`, `ssh.grant_all`, and
-`updates.check`, all strict TOML booleans. Policy files contain no credentials
-and are mounted read-only with the rest of `~/.config/agentbox`, so agents may
-inspect them intentionally.
+`updates.check`, all strict TOML booleans. Sound access is a CLI-only grant via
+`--grant-sound`; `ab config` reports its effective value, source, recorded
+container value, and any delta. Policy files contain no credentials and are
+mounted read-only with the rest of `~/.config/agentbox`, so agents may inspect
+them intentionally.
 
 For ordinary `ab start` and convenience commands, an omitted field preserves the
 corresponding state recorded on an existing container. Policy-free `ab rebuild`
