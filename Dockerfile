@@ -57,6 +57,28 @@ RUN sed -i 's/Components: main restricted/Components: main restricted universe/'
           tmux="$(apt_version tmux)" \
     && rm -rf /var/lib/apt/lists/*
 
+# Rust (stable toolchain) + cargo-sweep. Keep the toolchain shared and root-owned; cargo still
+# defaults to the runtime user's writable $HOME/.cargo for registry/build state.
+# Placed straight after the first apt layer on purpose: it needs only curl and build-essential
+# from there, and it is the slowest layer to build (cargo-sweep compiles from source), so edits
+# to the layers below it (jj, Docker, Claude, Codex, ...) must not invalidate it. The minimal
+# profile skips rust-docs. cargo-sweep is a throwaway build, so it gets a cheap release profile
+# (no LTO, low optimisation, parallel codegen) and cache mounts for the crate registry and
+# target dir; neither mount is committed to the image, which also keeps the registry out of it.
+ENV RUSTUP_HOME=/usr/local/rustup
+ENV PATH="/usr/local/cargo/bin:${PATH}"
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/tmp/cargo-sweep-target \
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+      | env CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup \
+          sh -s -- -y --default-toolchain stable --profile minimal -c clippy -c rustfmt \
+    && env CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup \
+         CARGO_TARGET_DIR=/tmp/cargo-sweep-target \
+         CARGO_PROFILE_RELEASE_LTO=off \
+         CARGO_PROFILE_RELEASE_OPT_LEVEL=1 \
+         CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+         /usr/local/cargo/bin/cargo install --root /usr/local cargo-sweep
+
 # ALSA clients (Claude Code voice calls load libasound) have no raw sound devices to open in the
 # container, so send the default PCM and control to the host's PipeWire/PulseAudio server, whose
 # directory `ab --grant-sound` mounts (PULSE_SERVER). Without that grant there is no default device.
@@ -102,16 +124,6 @@ RUN install -m 0755 -d /etc/apt/keyrings \
          docker-buildx-plugin="$(apt_version docker-buildx-plugin)" \
          docker-compose-plugin="$(apt_version docker-compose-plugin)" \
     && rm -rf /var/lib/apt/lists/*
-
-# Rust (stable toolchain) + cargo-sweep. Keep the toolchain shared and root-owned; cargo still
-# defaults to the runtime user's writable $HOME/.cargo for registry/build state.
-ENV RUSTUP_HOME=/usr/local/rustup
-ENV PATH="/usr/local/cargo/bin:${PATH}"
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-      | env CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup \
-          sh -s -- -y --default-toolchain stable --profile default \
-    && env CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup \
-         /usr/local/cargo/bin/cargo install --root /usr/local cargo-sweep
 
 # Claude Code (native glibc), installed through its signed apt repository so the binary and
 # package metadata are root-owned rather than being created in the runtime user's home.

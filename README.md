@@ -2,9 +2,9 @@
 
 A **confined** Ubuntu container for running **Claude Code**, **Codex**, and
 **GitHub CLI** (`gh`), with the tooling an agent needs: `git`, `jj`, `ssh`,
-`uv`, `just`, `ripgrep`, `jq`, `less`, `tmux`, `rustup` (stable toolchain) +
-`cargo-sweep`, and **nested Docker** for running CI tooling. There is
-deliberately **no system python** — use `uv run python`.
+`uv`, `just`, `ripgrep`, `jq`, `less`, `tmux`, `rustup` (stable toolchain with
+`clippy` and `rustfmt`) + `cargo-sweep`, and **nested Docker** for running CI
+tooling. There is deliberately **no system python** — use `uv run python`.
 
 `just` and `uv` are installed from their latest upstream GitHub releases on
 `ab rebuild` (refreshed at most once a day, or with `--no-cache`), matching the
@@ -256,8 +256,10 @@ the mounted directory is missing, so `ab start` stops with a message first. Run
 ### Updating bundled tools
 
 `ab rebuild` may reuse cached install layers for the bundled Claude Code, Codex,
-and Jujutsu releases. Run `ab rebuild --no-cache` when fresh CLI versions are
-required; the full rebuild is slower.
+Jujutsu and Rust (the rustup toolchain and `cargo-sweep`) releases. Run
+`ab rebuild --no-cache` when fresh versions are required; the full rebuild is
+slower. The image build uses BuildKit cache mounts, which current Docker
+provides by default (Docker 23 or later).
 
 Environment variables:
 
