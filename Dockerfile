@@ -24,7 +24,7 @@ FROM ubuntu:26.04
 
 ARG HOST_UID=1000
 ARG HOST_GID=100
-ARG CLAUDE_CHANNEL=stable
+ARG CLAUDE_CHANNEL=latest
 ARG CODEX_RELEASE=latest
 ARG JJ_VERSION=latest
 ARG AGENTBOX_VERSION=unknown
@@ -94,43 +94,6 @@ RUN install -m 0755 -d /etc/apt/keyrings \
          docker-compose-plugin="$(apt_version docker-compose-plugin)" \
     && rm -rf /var/lib/apt/lists/*
 
-# --- just and uv (latest upstream releases; no system python) --------------
-# Keep these on the same upstream release streams as production repos' update
-# scripts. Resolve `releases/latest` at build time so an AgentBox rebuild picks
-# up new releases, and use static musl binaries that run on Ubuntu.
-ARG AGENTBOX_TOOLS_REFRESH=manual-build
-RUN set -eu; \
-    : "$AGENTBOX_TOOLS_REFRESH"; \
-    case "$(dpkg --print-architecture)" in \
-      amd64) target=x86_64-unknown-linux-musl ;; \
-      arm64) target=aarch64-unknown-linux-musl ;; \
-      *) echo "unsupported architecture for just/uv: $(dpkg --print-architecture)" >&2; exit 1 ;; \
-    esac; \
-    just_version="$(curl -fsSI https://github.com/casey/just/releases/latest \
-      | sed -n 's|^[Ll]ocation: .*/tag/||p' | tr -d '\r' | tail -n1)"; \
-    uv_version="$(curl -fsSI https://github.com/astral-sh/uv/releases/latest \
-      | sed -n 's|^[Ll]ocation: .*/tag/||p' | tr -d '\r' | tail -n1)"; \
-    [ -n "$just_version" ] || { echo "could not resolve latest just release" >&2; exit 1; }; \
-    [ -n "$uv_version" ] || { echo "could not resolve latest uv release" >&2; exit 1; }; \
-    tools_tmp="$(mktemp -d)"; \
-    trap 'rm -rf "$tools_tmp"' EXIT; \
-    curl -fsSL "https://github.com/casey/just/releases/download/${just_version}/just-${just_version}-${target}.tar.gz" \
-      | tar -xz -C "$tools_tmp" just; \
-    curl -fsSL "https://github.com/astral-sh/uv/releases/download/${uv_version}/uv-${target}.tar.gz" \
-      | tar -xz -C "$tools_tmp" "uv-${target}/uv"; \
-    install -m 0755 "$tools_tmp/just" /usr/local/bin/just; \
-    install -m 0755 "$tools_tmp/uv-${target}/uv" /usr/local/bin/uv
-
-# --- agentbox user matching host uid/gid ------------------------------------
-# The ubuntu:26.04 base ships a built-in `ubuntu` user at uid 1000; remove any
-# pre-existing user at HOST_UID first. Tooling (claude/codex/bash) runs as this
-# user; the inner dockerd runs as root and is confined by Sysbox.
-RUN existing="$(getent passwd "$HOST_UID" | cut -d: -f1)"; \
-    if [ -n "$existing" ]; then userdel -r "$existing" || userdel "$existing"; fi; \
-    if ! getent group "$HOST_GID" >/dev/null; then groupadd -g "$HOST_GID" agentbox; fi; \
-    useradd -l -m -u "$HOST_UID" -g "$HOST_GID" -s /bin/bash agentbox; \
-    usermod -aG docker agentbox
-
 # Rust (stable toolchain) + cargo-sweep. Keep the toolchain shared and root-owned; cargo still
 # defaults to the runtime user's writable $HOME/.cargo for registry/build state.
 ENV RUSTUP_HOME=/usr/local/rustup
@@ -170,13 +133,71 @@ ENV PATH="/home/agentbox/.local/bin:/home/agentbox/.cargo/bin:/usr/local/bin:${P
 # Codex (native musl-static; runs on glibc). Install into throwaway /tmp, then relocate
 # the whole release bin/ (codex plus sibling binaries it execs at runtime, e.g.
 # codex-code-mode-host) to /usr/local/bin so a bind-mounted ~/.codex (config/auth)
-# cannot shadow the binary store.
+# cannot shadow the binary store. HOME is also pointed at the throwaway dir: the installer writes
+# a shell profile under $HOME, and the agentbox user (and its home) does not exist yet at this layer.
 # The entrypoint must start rootful dockerd and repair mounted-volume ownership before it
 # launches unprivileged docker-exec sessions. This is an intentional, human-authorized
 # DL3002 exception; the runtime contract cannot be preserved by ending as agentbox.
 # hadolint ignore=DL3002
 USER 0
 
+RUN curl -fsSL https://chatgpt.com/codex/install.sh \
+      | env HOME=/tmp/codex-home CODEX_HOME=/tmp/codex-home CODEX_INSTALL_DIR=/tmp/codex-bin \
+            CODEX_NON_INTERACTIVE=1 sh -s -- --release "$CODEX_RELEASE" \
+    && install -m 0755 "$(dirname "$(readlink -f /tmp/codex-bin/codex)")"/* /usr/local/bin/ \
+    && rm -rf /tmp/codex-home /tmp/codex-bin
+
+# Depends on HOST_UID/HOST_GID, so kept below the slow layers: building for a different user
+# must not invalidate rustup, claude or codex (all root-owned and user-independent).
+# --- agentbox user matching host uid/gid ------------------------------------
+# The ubuntu:26.04 base ships a built-in `ubuntu` user at uid 1000; remove any
+# pre-existing user at HOST_UID first. Tooling (claude/codex/bash) runs as this
+# user; the inner dockerd runs as root and is confined by Sysbox.
+RUN existing="$(getent passwd "$HOST_UID" | cut -d: -f1)"; \
+    if [ -n "$existing" ]; then userdel -r "$existing" || userdel "$existing"; fi; \
+    if ! getent group "$HOST_GID" >/dev/null; then groupadd -g "$HOST_GID" agentbox; fi; \
+    useradd -l -m -u "$HOST_UID" -g "$HOST_GID" -s /bin/bash agentbox; \
+    usermod -aG docker agentbox
+
+# Placed late on purpose: AGENTBOX_TOOLS_REFRESH changes on every `ab` build, which invalidates
+# every layer after it, so nothing slow (rustup, claude, codex) may come below this block.
+# --- just and uv (latest upstream releases; no system python) --------------
+# Keep these on the same upstream release streams as production repos' update
+# scripts. Resolve `releases/latest` at build time so an AgentBox rebuild picks
+# up new releases, and use static musl binaries that run on Ubuntu.
+ARG AGENTBOX_TOOLS_REFRESH=manual-build
+RUN set -eu; \
+    : "$AGENTBOX_TOOLS_REFRESH"; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) target=x86_64-unknown-linux-musl ;; \
+      arm64) target=aarch64-unknown-linux-musl ;; \
+      *) echo "unsupported architecture for just/uv: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    just_version="$(curl -fsSI https://github.com/casey/just/releases/latest \
+      | sed -n 's|^[Ll]ocation: .*/tag/||p' | tr -d '\r' | tail -n1)"; \
+    uv_version="$(curl -fsSI https://github.com/astral-sh/uv/releases/latest \
+      | sed -n 's|^[Ll]ocation: .*/tag/||p' | tr -d '\r' | tail -n1)"; \
+    [ -n "$just_version" ] || { echo "could not resolve latest just release" >&2; exit 1; }; \
+    [ -n "$uv_version" ] || { echo "could not resolve latest uv release" >&2; exit 1; }; \
+    tools_tmp="$(mktemp -d)"; \
+    trap 'rm -rf "$tools_tmp"' EXIT; \
+    curl -fsSL "https://github.com/casey/just/releases/download/${just_version}/just-${just_version}-${target}.tar.gz" \
+      | tar -xz -C "$tools_tmp" just; \
+    curl -fsSL "https://github.com/astral-sh/uv/releases/download/${uv_version}/uv-${target}.tar.gz" \
+      | tar -xz -C "$tools_tmp" "uv-${target}/uv"; \
+    install -m 0755 "$tools_tmp/just" /usr/local/bin/just; \
+    install -m 0755 "$tools_tmp/uv-${target}/uv" /usr/local/bin/uv
+
+# Guard the "no system python" design goal (README): fail the build LOUD if any transitive apt
+# dependency above sneaks python3 in. The image deliberately ships no python (uv provisions it on
+# demand), so a leak here is a regression to catch at build time, not at runtime.
+RUN if command -v python3 >/dev/null 2>&1; then \
+      echo "agentbox: python3 present in the image — a dependency pulled it in; fix the apt install." >&2; \
+      exit 1; \
+    fi
+
+# Version-dependent, so kept late: AGENTBOX_VERSION changes on every ab release and would
+# otherwise invalidate the slow layers above.
 # Stable, image-baked identity for software running inside agentbox. This is
 # deliberately a file rather than a host-configurable environment variable.
 LABEL org.nevdelap.agentbox=true \
@@ -186,20 +207,6 @@ RUN install -d -o root -g root -m 0555 /etc/agentbox \
       > /etc/agentbox/identity \
  && chown root:root /etc/agentbox/identity \
  && chmod 0444 /etc/agentbox/identity
-
-RUN curl -fsSL https://chatgpt.com/codex/install.sh \
-      | env CODEX_HOME=/tmp/codex-home CODEX_INSTALL_DIR=/tmp/codex-bin \
-            CODEX_NON_INTERACTIVE=1 sh -s -- --release "$CODEX_RELEASE" \
-    && install -m 0755 "$(dirname "$(readlink -f /tmp/codex-bin/codex)")"/* /usr/local/bin/ \
-    && rm -rf /tmp/codex-home /tmp/codex-bin
-
-# Guard the "no system python" design goal (README): fail the build LOUD if any transitive apt
-# dependency above sneaks python3 in. The image deliberately ships no python (uv provisions it on
-# demand), so a leak here is a regression to catch at build time, not at runtime.
-RUN if command -v python3 >/dev/null 2>&1; then \
-      echo "agentbox: python3 present in the image — a dependency pulled it in; fix the apt install." >&2; \
-      exit 1; \
-    fi
 
 # Interactive shells (`ab bash`, `docker exec -it … bash`) source ~/.bashrc on startup:
 # the skip-permissions / never-ask aliases that are the point of running the CLIs inside

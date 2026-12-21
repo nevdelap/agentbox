@@ -26,7 +26,7 @@
 #   ab rebuild [--no-git] [--no-cache] [--grant-gh] [--grant-all-of-dot-ssh]  (synonym for build)
 #                            build or rebuild the image and recreate the running container (--no-cache
 #                            busts Docker's build cache too — needed to actually pick up a newer
-#                            claude/codex release, since CLAUDE_CHANNEL=stable/CODEX_RELEASE=latest
+#                            claude/codex release, since CLAUDE_CHANNEL=latest/CODEX_RELEASE=latest
 #                            otherwise just re-hit the cached install layer from the last build)
 #   ab --version             print the agentbox version
 #
@@ -1986,9 +1986,9 @@ build_image() {
     # --quiet "invalid reference format" bug.
     build_flags=(--progress=plain)
     # This digest only tracks OUR OWN file contents + build args — it has no way to know when an
-    # upstream `latest` release changes. Pass a fresh value for the just/uv layer's cache key on
-    # each image build, while retaining Docker's cache for the earlier system dependency layers.
-    tools_refresh="$(date +%s%N)"
+    # upstream `latest` release changes. Pass the current date as the just/uv layer's cache key, so
+    # it refreshes at most once a day and Docker's cache is kept for every layer before it.
+    tools_refresh="$(date +%F)"
     [ "$nocache" = --no-cache ] && build_flags+=(--no-cache)
     policy_final_mutation_guard "$mode" || return 1
     if ! log="$(docker build "${build_flags[@]}" \
