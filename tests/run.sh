@@ -401,6 +401,37 @@ assert_eq "changed mounts file rejected before construction" 1 "$_mount_race_rc"
 assert_eq "changed protected mount is not appended" "" "$(ab_mount_dest_owner /usr/bin/git)"
 cfg_mounts="$_saved_mount_race_cfg"; mounts=("${_saved_mount_race_mounts[@]}")
 custom_mounts_snapshot_reset
+
+# --- nested mounts under a bind-mount source (Sysbox cannot ID-map such a tree) ---
+_nm_dir="$(mktemp -d)"; _nm_mi="$_nm_dir/mountinfo"; _nm_saved_mounts=("${mounts[@]}")
+mkdir -p "$_nm_dir/closed" "$_nm_dir/open"; chmod 700 "$_nm_dir/closed"; chmod 755 "$_nm_dir/open"
+printf '%s\n' \
+  "36 1 8:7 / $_nm_dir rw - ext4 /dev/x rw" \
+  "40 36 0:50 / $_nm_dir/closed/cam rw - fuse.gphotofs gphotofs rw" \
+  "41 36 0:51 / $_nm_dir/open/my\\040dir rw - tmpfs t rw" \
+  "42 36 0:52 / ${_nm_dir}x/other rw - tmpfs t rw" >"$_nm_mi"
+export AB_MOUNTINFO="$_nm_mi"
+assert_eq "nested mount reported with fstype" "$_nm_dir/closed/cam	fuse.gphotofs" "$(ab_nested_mounts "$_nm_dir/closed")"
+assert_eq "octal-escaped mount point decoded" "$_nm_dir/open/my dir	tmpfs" "$(ab_nested_mounts "$_nm_dir/open")"
+assert_eq "sibling with shared prefix not nested" "" "$(ab_nested_mounts "$_nm_dir/clo")"
+mounts=(-v "$_nm_dir/closed:/workspace"); require_no_nested_mounts >/dev/null 2>&1; assert_eq "non-traversable source with nested mount is an error" 1 $?
+mounts=(--mount "type=bind,src=$_nm_dir/closed,dst=/x"); require_no_nested_mounts >/dev/null 2>&1; assert_eq "--mount form checked too" 1 $?
+mounts=(-v "$_nm_dir/open:/workspace"); _nm_out="$(require_no_nested_mounts 2>&1)"; _nm_rc=$?
+assert_eq "world-traversable source only warns" 0 "$_nm_rc"
+case "$_nm_out" in *warning*) ok "warning printed";; *) fail "warning printed" "warning" "$_nm_out";; esac
+mkdir -p "$_nm_dir/clean"; mounts=(-v "$_nm_dir/clean:/workspace"); require_no_nested_mounts >/dev/null 2>&1; assert_eq "source with no mount inside passes" 0 $?
+mkdir -p "$_nm_dir/x711"; chmod 711 "$_nm_dir/x711"; printf '%s\n' "43 36 0:53 / $_nm_dir/x711/m rw - tmpfs t rw" >>"$_nm_mi"
+mounts=(-v "$_nm_dir/x711:/workspace"); require_no_nested_mounts >/dev/null 2>&1; assert_eq "enterable but unlistable (0711) source is an error" 1 $?
+printf '%s\n' "44 36 0:54 / $_nm_dir/x711/m2 rw,nosuid shared:1 master:2 - overlay ov rw" >>"$_nm_mi"
+assert_eq "mountinfo optional fields before '-' are skipped" "$_nm_dir/x711/m2	overlay" "$(ab_nested_mounts "$_nm_dir/x711" | grep m2)"
+ln -s "$_nm_dir/closed" "$_nm_dir/link"
+mounts=(-v "$_nm_dir/link:/workspace"); require_no_nested_mounts >/dev/null 2>&1; assert_eq "symlinked source is canonicalised before checking" 1 $?
+mounts=(--mount "type=bind,dst=/x,source=$_nm_dir/closed,readonly"); require_no_nested_mounts >/dev/null 2>&1; assert_eq "--mount source= in any position is checked" 1 $?
+mounts=(-v "$_nm_dir/closed:/workspace"); _nm_out="$(require_no_nested_mounts 2>&1)"
+case "$_nm_out" in *"cam (fuse.gphotofs) — STALE"*) ok "unreachable nested mount point is called out as stale";; *) fail "stale mount called out" "STALE" "$_nm_out";; esac
+mkdir -p "$_nm_dir/x711/m" "$_nm_dir/x711/m2"; mounts=(-v "$_nm_dir/x711:/workspace"); _nm_out="$(require_no_nested_mounts 2>&1)"
+case "$_nm_out" in *STALE*) fail "responsive mount point not flagged stale" "no STALE" "$_nm_out";; *) ok "responsive nested mount point not flagged stale";; esac
+unset AB_MOUNTINFO; mounts=("${_nm_saved_mounts[@]}"); rm -rf "$_nm_dir"
 rm -f "$_mount_race_file" "$_mount_race_src"
 
 # The final mount guard must reject a source change after mount construction instead of accepting

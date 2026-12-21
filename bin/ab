@@ -1804,6 +1804,77 @@ if [ -z "$host_timezone" ] && [ -e /etc/localtime ]; then
 fi
 [ -n "$host_timezone" ] && run_args+=(--env "TZ=$host_timezone")
 
+# Print the mount points nested strictly inside directory $1 (one per line, "path<TAB>fstype"),
+# read from /proc/self/mountinfo. Sysbox ID-maps bind mounts so container root can use host files,
+# but it cannot ID-map a tree that has another mount inside it (e.g. a FUSE mount under $HOME). It
+# silently falls back to a plain bind mount, where container root is "other" and a 0700 directory
+# fails the container start with "chdir to cwd (/workspace) ... permission denied". Overridable
+# via AB_MOUNTINFO for tests.
+ab_nested_mounts() {
+  local src="${1%/}" mi="${AB_MOUNTINFO:-/proc/self/mountinfo}"
+  [ -n "$src" ] || return 0
+  awk -v src="$src/" '
+    {
+      mp = $5
+      # mountinfo octal-escapes space, tab, newline and backslash (POSIX awk: no strtonum)
+      gsub(/\\040/, " ", mp); gsub(/\\011/, "\t", mp); gsub(/\\012/, "\n", mp); gsub(/\\134/, "\\", mp)
+      if (index(mp, src) == 1) {
+        for (i = 6; i <= NF && $i != "-"; i++) {}
+        printf "%s\t%s\n", mp, $(i+1)
+      }
+    }' "$mi" 2>/dev/null
+}
+
+# Hard-fail before `docker run` when any host directory about to be bind-mounted has a mount nested
+# inside it (see ab_nested_mounts). Checks every source in the assembled `mounts` array: the
+# `-v src:dst` forms and the `--mount type=bind,src=...` forms (src= or source=, any position).
+# Sources are canonicalised first because mountinfo holds resolved paths. A stale mount (stat
+# fails, or hangs — a dead FUSE mount can block stat) is called out as the likely culprit.
+require_no_nested_mounts() {
+  local m src nested mp fstype mode bad=0 warned=0 stale opt; local -a opts
+  for m in "${mounts[@]}"; do
+    src=""
+    case "$m" in
+      -v | --mount) continue ;;
+      type=bind,*)
+        IFS=, read -ra opts <<<"$m"
+        for opt in "${opts[@]}"; do
+          case "$opt" in src=* | source=*) src="${opt#*=}"; break ;; esac
+        done ;;
+      /*:*) src="${m%%:*}" ;;
+      *) continue ;;
+    esac
+    [ -n "$src" ] || continue
+    src="$(realpath -e -- "$src" 2>/dev/null)" || continue
+    [ -d "$src" ] || continue
+    nested="$(ab_nested_mounts "$src")"
+    [ -n "$nested" ] || continue
+    while IFS=$'\t' read -r mp fstype; do
+      stale=""
+      timeout -k 1 2 stat -- "$mp" >/dev/null 2>&1 || stale=" — STALE, not responding (unmount it)"
+      echo "agentbox: $src has a mount inside it: $mp ($fstype)$stale" >&2
+    done <<<"$nested"
+    # Without ID-mapping, container root and the agentbox user are all "other" on the host
+    # files. Entering AND listing the directory needs o+rx, so a source lacking either is certain
+    # to fail (error). With o+rx it still starts, but writes would need o+w (warning).
+    mode="$(stat -c %a -- "$src" 2>/dev/null || echo 0)"
+    if [ $(( 8#$mode & 5 )) -ne 5 ]; then bad=1; else warned=1; fi
+  done
+  if [ "$bad" = 1 ]; then
+    cat >&2 <<'EOF'
+agentbox: Sysbox cannot ID-map a directory that contains another mount, so the container would
+agentbox: not be able to access it (typically "chdir to cwd (/workspace) ... permission denied").
+agentbox: Unmount the mount(s) above (e.g. `fusermount3 -u <path>`), mount them outside the
+agentbox: directory, or run agentbox from a subdirectory that does not contain them.
+EOF
+    return 1
+  fi
+  if [ "$warned" = 1 ]; then
+    echo "agentbox: warning: the mount(s) above stop Sysbox ID-mapping that directory, so it is mounted as plain host files: container root and the agentbox user act as 'other' there. Reading and writing then need the directory and its files to be world-readable and world-writable." >&2
+  fi
+  return 0
+}
+
 # Fail fast with guidance if the host hasn't got Sysbox registered.
 require_sysbox() {
   # Do not use grep -q here: with pipefail, grep can close the pipe after finding the
@@ -4061,6 +4132,10 @@ cmd_start() {
       operation_record_failure "$(operation_failure_status_before_removal)" "custom mount assembly failed" || true
       exit 1
     fi
+    if ! require_no_nested_mounts; then
+      operation_record_failure "$(operation_failure_status_before_removal)" "nested mount blocks ID-mapped bind mount" || true
+      exit 1
+    fi
     operation_mount_guard
     if exists; then
       old_id="$(docker inspect -f '{{.Id}}' "$cname" 2>/dev/null || true)"
@@ -4644,6 +4719,10 @@ main() {
     add_policy_mounts
     if ! build_user_mounts; then
       operation_record_failure "$(operation_failure_status_before_removal)" "custom mount assembly failed" || true
+      exit 1
+    fi
+    if ! require_no_nested_mounts; then
+      operation_record_failure "$(operation_failure_status_before_removal)" "nested mount blocks ID-mapped bind mount" || true
       exit 1
     fi
     warn_legacy_files
