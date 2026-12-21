@@ -6,8 +6,9 @@ A **confined** Ubuntu container for running **Claude Code**, **Codex**, and
 `cargo-sweep`, and **nested Docker** for running CI tooling. There is
 deliberately **no system python** — use `uv run python`.
 
-`just` and `uv` are installed from their latest upstream GitHub releases at
-each `ab rebuild`, matching the release streams checked by production repos'
+`just` and `uv` are installed from their latest upstream GitHub releases
+on `ab rebuild` (refreshed at most once a day, or with `--no-cache`), matching
+the release streams checked by production repos'
 `check_just_version.sh` and `check_uv_version.sh` scripts.
 
 This README is mounted read-only at `~/README.md` inside containers started by
