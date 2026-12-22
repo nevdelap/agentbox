@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Extended (dataflow) analysis takes ShellCheck over three minutes on
+# this file, so it is off here by maintainer decision.
+# shellcheck extended-analysis=false
 # shellcheck disable=SC2119,SC2120,SC2218,SC2032,SC2100,SC2317,SC2329 # tests use intentional forwarding wrappers and indirect mocks
 # SC2034 stays scoped to the sourced-mock seams below.
 # Unit tests for agentbox host-side logic:
