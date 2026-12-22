@@ -152,9 +152,10 @@ ENV HOME=/home/agentbox
 ENV PATH="/home/agentbox/.local/bin:/home/agentbox/.cargo/bin:/usr/local/bin:${PATH}:/home/agentbox/.bin"
 
 # Codex (native musl-static; runs on glibc). Install into throwaway /tmp, then relocate
-# the whole release bin/ (codex plus sibling binaries it execs at runtime, e.g.
-# codex-code-mode-host) to /usr/local/bin so a bind-mounted ~/.codex (config/auth)
-# cannot shadow the binary store. HOME is also pointed at the throwaway dir: the installer writes
+# the whole release package to /usr/local/lib/codex so a bind-mounted ~/.codex (config/auth)
+# cannot shadow the binary store, and link its bin/ onto PATH. Keep the package intact: Codex
+# finds codex-package.json and codex-resources/ relative to its own binary, and hides /voice
+# without them. HOME is also pointed at the throwaway dir: the installer writes
 # a shell profile under $HOME, and the agentbox user (and its home) does not exist yet at this layer.
 # The entrypoint must start rootful dockerd and repair mounted-volume ownership before it
 # launches unprivileged docker-exec sessions. This is an intentional, human-authorized
@@ -165,7 +166,11 @@ USER 0
 RUN curl -fsSL https://chatgpt.com/codex/install.sh \
       | env HOME=/tmp/codex-home CODEX_HOME=/tmp/codex-home CODEX_INSTALL_DIR=/tmp/codex-bin \
             CODEX_NON_INTERACTIVE=1 sh -s -- --release "$CODEX_RELEASE" \
-    && install -m 0755 "$(dirname "$(readlink -f /tmp/codex-bin/codex)")"/* /usr/local/bin/ \
+    && cp -a "$(dirname "$(dirname "$(readlink -f /tmp/codex-bin/codex)")")" /usr/local/lib/codex \
+    && chown -R root:root /usr/local/lib/codex \
+    && chmod -R a+rX /usr/local/lib/codex \
+    && ln -s /usr/local/lib/codex/bin/* /usr/local/bin/ \
+    && test -x /usr/local/lib/codex/codex-resources/voice/bin/codex-voice-host \
     && rm -rf /tmp/codex-home /tmp/codex-bin
 
 # Depends on HOST_UID/HOST_GID, so kept below the slow layers: building for a different user

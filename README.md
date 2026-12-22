@@ -216,7 +216,8 @@ build context changes.
 
 Sound access is off by default. `ab start --grant-sound` gives the container
 access to the host's sound server so programs running as `agentbox` can record
-and play audio, for example Claude Code's voice mode.
+and play audio, for example Claude Code's voice mode or Codex's `/voice` (which
+also needs you to be signed in to Codex with ChatGPT, not an API key).
 
 It works by bind-mounting the host's `$XDG_RUNTIME_DIR/pulse` directory (the
 PipeWire `pipewire-pulse` socket) at `/run/pulse-host`, and setting
@@ -694,8 +695,8 @@ For the local source gate, run `just qformat`, `just qlint`, `just qtest`, and
 - Each CLI's binary is kept out of its bind-mounted config dir so the mount
   can't shadow it: **Claude Code** (a native glibc build) installs under
   `~/.local/bin`, separate from the mounted `~/.claude`; **Codex** (a static
-  musl build) is relocated to `/usr/local/bin/codex`, separate from the mounted
-  `~/.codex`.
+  musl build) keeps its whole release package in `/usr/local/lib/codex`, linked
+  from `/usr/local/bin`, separate from the mounted `~/.codex`.
 - Both CLIs run with their safety guards **off** (wired in `~/.bashrc`) because
   agentbox itself is the sandbox (Sysbox confinement): Claude Code via
   `--dangerously-skip-permissions`, Codex via
