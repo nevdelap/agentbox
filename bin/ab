@@ -314,7 +314,7 @@ policy_input_set_cli() {
 
 IMAGE_NAME="agentbox"
 # Public but unreleased; bump PATCH only until there's a real release / second user.
-AB_VERSION='0.0.12'
+AB_VERSION='0.0.13'
 AB_GITHUB_REPO="nevdelap/agentbox"
 
 # Resolve the agentbox repo root (the dir holding the Dockerfile) from this script's
