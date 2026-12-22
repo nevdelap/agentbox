@@ -5,6 +5,7 @@
 - Use the [Conventional Commits](https://www.conventionalcommits.org/) format.
   `just _lint-commit` enforces it with commitlint, configured in
   `commitlint.config.mjs`.
+- Give every subject a scope, as in `fix(ab): ...`.
 - Limit the subject to 60 columns.
 - Wrap body and footer lines to 60 columns.
 - Mark a breaking change with both `!` in the subject and a `BREAKING CHANGE:`
