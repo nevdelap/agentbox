@@ -1,5 +1,6 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+COMMITLINT_IMAGE := "commitlint/commitlint:21.3.0"
 DOCKERFILES := "Dockerfile examples/agentbox-config/Dockerfile"
 MARKDOWN_FILES := "README.md design_docs/coding_standards.md design_docs/roles.md"
 NIX_IMAGE := "nixos/nix:2.28.4"
@@ -38,13 +39,13 @@ format:
         git diff --stat -- .; exit 1; \
     fi
 
-# Enforce the repository's 60-column commit-comment rule on the current change.
-commit-check:
+# Lint the current change's description with commitlint (commitlint.config.mjs).
+_lint-commit:
     @if description="$(jj log -r @ -T 'description' --no-graph 2>/dev/null)"; then :; \
-    elif [[ "$(git log -1 --format=%s)" == Merge\ * ]]; then \
-        description=""; \
     else description="$(git log -1 --format=%B)"; fi; \
-    {{ UV_ENV }} uv run --no-project python -c 'import sys; over = [(number, len(line.rstrip("\\n")), line.rstrip("\\n")) for number, line in enumerate(sys.stdin, 1) if len(line.rstrip("\\n")) > 60]; [print(f"commit description line {number} is {width} columns: {line}") for number, width, line in over]; raise SystemExit(bool(over))' <<<"$description"
+    if [ -n "$description" ]; then \
+        docker run --rm -i -v "$PWD:/work:ro" -w /work {{ COMMITLINT_IMAGE }} <<<"$description"; \
+    fi
 
 _lint-docker:
     @for f in {{ DOCKERFILES }}; do \
@@ -67,7 +68,7 @@ _lint-yaml:
 
 # Run all linters and the commit-description policy.
 lint: format
-    @just commit-check
+    @just _lint-commit
     @just _lint-docker
     @just _lint-markdown
     @just _lint-shell
