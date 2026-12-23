@@ -225,6 +225,7 @@ policy_input_reset() {
     [env_git_enabled]=unset
     [env_grant_gh]=unset
     [env_grant_ssh]=unset
+    [env_grant_sound]=unset
   )
 }
 
@@ -234,7 +235,7 @@ policy_input_record() {
   local field
   for field in cli_git_enabled cli_grant_gh cli_grant_ssh \
                cli_grant_sound \
-               env_git_enabled env_grant_gh env_grant_ssh; do
+               env_git_enabled env_grant_gh env_grant_ssh env_grant_sound; do
     printf '%s=%s\n' "$field" "${policy_input[$field]}"
   done
 }
@@ -256,6 +257,7 @@ policy_input_capture_env() {
   policy_input[env_git_enabled]="unset"
   policy_input[env_grant_gh]="unset"
   policy_input[env_grant_ssh]="unset"
+  policy_input[env_grant_sound]="unset"
 
   if [[ -v AGENTBOX_NO_GIT ]]; then
     policy_input_bool AGENTBOX_NO_GIT "$AGENTBOX_NO_GIT" || return 1
@@ -270,6 +272,10 @@ policy_input_capture_env() {
   if [[ -v AGENTBOX_GRANT_ALL_OF_DOT_SSH ]]; then
     policy_input_bool AGENTBOX_GRANT_ALL_OF_DOT_SSH "$AGENTBOX_GRANT_ALL_OF_DOT_SSH" || return 1
     policy_input[env_grant_ssh]="$POLICY_INPUT_BOOL"
+  fi
+  if [[ -v AGENTBOX_GRANT_SOUND ]]; then
+    policy_input_bool AGENTBOX_GRANT_SOUND "$AGENTBOX_GRANT_SOUND" || return 1
+    policy_input[env_grant_sound]="$POLICY_INPUT_BOOL"
   fi
   policy_input_env_captured=1
 }
@@ -1639,6 +1645,10 @@ policy_load_host() {
   [ -n "$policy_cli_grant_all_of_dot_ssh" ] && policy_grant_all_of_dot_ssh="$policy_cli_grant_all_of_dot_ssh" && policy_grant_all_of_dot_ssh_source=cli
   policy_grant_sound=0
   policy_grant_sound_source=default
+  case "${policy_input[env_grant_sound]}" in
+    true) policy_grant_sound=1; policy_grant_sound_source=environment ;;
+    false) policy_grant_sound=0; policy_grant_sound_source=environment ;;
+  esac
   if [ -n "$policy_cli_grant_sound" ]; then
     policy_grant_sound="$policy_cli_grant_sound"
     policy_grant_sound_source=cli
@@ -3787,6 +3797,8 @@ policy_preflight() {
   if [ "$policy_cli_grant_sound" = 1 ]; then
     policy_grant_sound=1
     policy_grant_sound_source=cli
+  elif [ "$policy_grant_sound_source" = environment ]; then
+    : # An explicit host setting takes precedence over recorded container state.
   elif [ "$policy_recorded_status" = valid ] || [ "$policy_recorded_status" = legacy ] || [ "$policy_recorded_status" = stale ]; then
     if [ "$mode" = rebuild ]; then
       policy_grant_sound=0

@@ -214,7 +214,8 @@ build context changes.
 
 ### Microphone and audio
 
-Sound access is off by default. `ab start --grant-sound` gives the container
+Sound access is off by default. `ab start --grant-sound` (or
+`AGENTBOX_GRANT_SOUND=1 ab start`) gives the container
 access to the host's sound server so programs running as `agentbox` can record
 and play audio, for example Claude Code's voice mode or Codex's `/voice` (which
 also needs you to be signed in to Codex with ChatGPT, not an API key).
@@ -252,7 +253,8 @@ recreate it with `ab rebuild --grant-sound`. The choice is recorded on the
 container and preserved by later starts, but starting or recreating such a
 container needs the host's sound server running: Docker will not start it while
 the mounted directory is missing, so `ab start` stops with a message first. Run
-`ab rebuild` without `--grant-sound` to revoke the grant.
+`ab rebuild` without `--grant-sound` or `AGENTBOX_GRANT_SOUND=0` to revoke the
+grant. Set `AGENTBOX_GRANT_SOUND=0` to explicitly revoke it on any command.
 
 ### Updating bundled tools
 
@@ -272,6 +274,7 @@ Environment variables:
 | `AGENTBOX_NO_GIT`               | unset            | host policy: `1` disables Git, `0` explicitly enables it                                   |
 | `AGENTBOX_GRANT_GH`             | unset            | host policy: grant GitHub CLI config/auth when true                                        |
 | `AGENTBOX_GRANT_ALL_OF_DOT_SSH` | unset            | host policy: grant the full host `.ssh` directory when true                                |
+| `AGENTBOX_GRANT_SOUND`          | unset            | host policy: grant access to the host sound server when true                               |
 | `AGENTBOX_NO_UPDATE_CHECK`      | unset            | host policy: suppress the host-side update notice when true                                |
 | `AGENTBOX_REPORT`               | `0`              | append the structured command report to stdout when `1`, `true`, `yes`, or `on`            |
 
@@ -395,9 +398,10 @@ least-specific to most-specific, with an explicitly specified value—including
 ```
 
 Supported fields are `git.enabled`, `github.grant`, `ssh.grant_all`, and
-`updates.check`, all strict TOML booleans. Sound access is a CLI-only grant via
-`--grant-sound`; `ab config` reports its effective value, source, recorded
-container value, and any delta. Policy files contain no credentials and are
+`updates.check`, all strict TOML booleans. Sound access is controlled by the
+`--grant-sound` flag or the `AGENTBOX_GRANT_SOUND` host environment variable;
+`ab config` reports its effective value, source, recorded container value, and
+any delta. Policy files contain no credentials and are
 mounted read-only with the rest of `~/.config/agentbox`, so agents may inspect
 them intentionally.
 
