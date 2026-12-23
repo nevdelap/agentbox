@@ -215,10 +215,10 @@ build context changes.
 ### Microphone and audio
 
 Sound access is off by default. `ab start --grant-sound` (or
-`AGENTBOX_GRANT_SOUND=1 ab start`) gives the container
-access to the host's sound server so programs running as `agentbox` can record
-and play audio, for example Claude Code's voice mode or Codex's `/voice` (which
-also needs you to be signed in to Codex with ChatGPT, not an API key).
+`AGENTBOX_GRANT_SOUND=1 ab start`) gives the container access to the host's
+sound server so programs running as `agentbox` can record and play audio, for
+example Claude Code's voice mode or Codex's `/voice` (which also needs you to be
+signed in to Codex with ChatGPT, not an API key).
 
 It works by bind-mounting the host's `$XDG_RUNTIME_DIR/pulse` directory (the
 PipeWire `pipewire-pulse` socket) at `/run/pulse-host`, and setting
@@ -401,9 +401,8 @@ Supported fields are `git.enabled`, `github.grant`, `ssh.grant_all`, and
 `updates.check`, all strict TOML booleans. Sound access is controlled by the
 `--grant-sound` flag or the `AGENTBOX_GRANT_SOUND` host environment variable;
 `ab config` reports its effective value, source, recorded container value, and
-any delta. Policy files contain no credentials and are
-mounted read-only with the rest of `~/.config/agentbox`, so agents may inspect
-them intentionally.
+any delta. Policy files contain no credentials and are mounted read-only with
+the rest of `~/.config/agentbox`, so agents may inspect them intentionally.
 
 For ordinary `ab start` and convenience commands, an omitted field preserves the
 corresponding state recorded on an existing container. Policy-free `ab rebuild`
