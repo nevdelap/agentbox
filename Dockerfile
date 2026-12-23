@@ -55,6 +55,11 @@ RUN sed -i 's/Components: main restricted/Components: main restricted universe/'
           socat="$(apt_version socat)" \
           sox="$(apt_version sox)" \
           tmux="$(apt_version tmux)" \
+          tzdata="$(apt_version tzdata)" \
+    # tzdata makes /etc/localtime a symlink to Etc/UTC. Docker resolves that link when binding
+    # the host's /etc/localtime, which would overwrite /usr/share/zoneinfo/Etc/UTC with the host
+    # zone. Use a plain placeholder file so the bind mount lands on /etc/localtime itself.
+    && rm -f /etc/localtime /etc/timezone && : > /etc/localtime \
     && rm -rf /var/lib/apt/lists/*
 
 # Rust (stable toolchain) + cargo-sweep. Keep the toolchain shared and root-owned; cargo still

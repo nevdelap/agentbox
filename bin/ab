@@ -1837,7 +1837,8 @@ jj_config_arg="$(jj_config_env_arg)"
 # Some runtimes (including Node.js) consult TZ rather than deriving the zone from
 # /etc/localtime. Pass the host's configured zone explicitly so Claude sees local time.
 # Prefer the launching shell's TZ, then the distro's timezone name, then a zoneinfo path
-# encoded in /etc/localtime (common on NixOS).
+# encoded in /etc/localtime (common on NixOS). The image must ship tzdata so these zone
+# names resolve; without /usr/share/zoneinfo glibc silently falls back to UTC.
 host_timezone="${TZ:-}"
 if [ -z "$host_timezone" ] && [ -r /etc/timezone ]; then
   IFS= read -r host_timezone </etc/timezone || true
